@@ -773,6 +773,7 @@ public:
         return h;
     }
     void set_hdmi(bool on) override { run({kHdmiTool, on ? "start" : "stop"}); }
+    bool can_install_de() const override { return true; }
 
     bool is_demo() const override { return false; }
 

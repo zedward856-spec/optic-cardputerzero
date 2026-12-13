@@ -87,6 +87,8 @@ public:
     // the display): call it from a slow timer, not every frame.
     virtual HdmiInfo hdmi() { return {}; }
     virtual void set_hdmi(bool on) { (void)on; }
+    // The HDMI page may offer to download and install the Optic desktop (a real CardputerZero/Pi).
+    virtual bool can_install_de() const { return false; }
 
     // True for the fake backend used on the PC and in the browser.
     virtual bool is_demo() const = 0;

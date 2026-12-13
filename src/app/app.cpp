@@ -19,6 +19,7 @@
 #include "toast.h"
 
 #include <cstdlib>
+#include <unistd.h>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -365,7 +366,9 @@ int Application::run() {
 #endif
     ) {
         lv_timer_handler();
-        lv_delay_ms(5);
+        // a real sleep: without a delay callback lv_delay_ms() spins on the clock, which kept
+        // one core at 100% on the device the whole time the app was open
+        usleep(5000);
     }
 
     if (quit_observer) {

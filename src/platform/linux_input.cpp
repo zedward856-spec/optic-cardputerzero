@@ -10,6 +10,8 @@
 
 #if !USE_DESKTOP
 #include <cerrno>
+#include <climits>
+#include <cstdlib>
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -357,7 +359,9 @@ uint32_t map_evdev_key(uint16_t code, int value) {
             case KEY_Q: if (cz_fn_down) { cz_fn_used = true; return velvet::kKeyMediaPlay; } break;
             case KEY_W: if (cz_fn_down) { cz_fn_used = true; return velvet::kKeyMediaPrev; } break;
             case KEY_E: if (cz_fn_down) { cz_fn_used = true; return velvet::kKeyMediaNext; } break;
-            case KEY_PLAYPAUSE: case KEY_PLAYCD: case KEY_PAUSECD: return velvet::kKeyMediaPlay;
+            case KEY_PLAYPAUSE: return velvet::kKeyMediaPlay;
+            case KEY_PLAYCD: case KEY_PLAY: return velvet::kKeyMediaResume;    // play only resumes,
+            case KEY_PAUSECD: case KEY_PAUSE: return velvet::kKeyMediaPause;   // pause only pauses
             case KEY_PREVIOUSSONG: return velvet::kKeyMediaPrev;
             case KEY_NEXTSONG: return velvet::kKeyMediaNext;
             case KEY_LEFTCTRL: case KEY_RIGHTCTRL: mod_tap(4); break;
@@ -570,6 +574,40 @@ lv_indev_t* try_create_keypad(const char* path) {
     return create_keypad_from_fd(fd);
 }
 
+constexpr const char* kBuiltInKeypad = "/dev/input/by-path/platform-3f804000.i2c-event";
+
+std::string input_name(const char* path) {
+    const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return "";
+    char name[256] = {};
+    const int n = ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
+    close(fd);
+    return n > 0 ? std::string(name) : std::string();
+}
+
+bool is_avrcp(const char* path) {
+    const std::string n = input_name(path);
+    return n.size() >= 7 && n.compare(n.size() - 7, 7, "(AVRCP)") == 0;
+}
+
+// optic-keys is made by a service that may start a moment after us: give it up to 2 s once its service exists.
+bool has_merged_keys() {
+    const bool service = access("/usr/libexec/optic/keys-merge", X_OK) == 0;
+    for (int tries = 0; tries < (service ? 20 : 1); ++tries) {
+        if (DIR* d = opendir("/dev/input")) {
+            bool found = false;
+            while (auto* e = readdir(d)) {
+                if (std::strncmp(e->d_name, "event", 5) != 0) continue;
+                if (input_name(("/dev/input/" + std::string(e->d_name)).c_str()) == "optic-keys") { found = true; break; }
+            }
+            closedir(d);
+            if (found) return true;
+        }
+        if (service) usleep(100000);
+    }
+    return false;
+}
+
 void discover_keypads(lv_display_t* display) {
     const char* configured_device = APP_KEY_INPUT_DEVICE;
     if (configured_device[0] != '\0') {
@@ -586,6 +624,13 @@ void discover_keypads(lv_display_t* display) {
         return;
     }
 
+    // Optic OS's optic-keys is a copy of the built-in keypad plus every Bluetooth speaker's buttons (AVRCP).
+    // When it is there, read it instead of those: reading both gave every key twice, so one press of a
+    // speaker's play/pause paused and resumed at once. It also follows speakers that connect later.
+    const bool merged = has_merged_keys();
+    char keypad_real[PATH_MAX] = {};
+    if (merged && !realpath(kBuiltInKeypad, keypad_real)) keypad_real[0] = '\0';
+
     while (auto* entry = readdir(dir)) {
         if (std::strncmp(entry->d_name, "event", 5) != 0) {
             continue;
@@ -593,6 +638,9 @@ void discover_keypads(lv_display_t* display) {
 
         std::string path = "/dev/input/";
         path += entry->d_name;
+        if (merged && (path == keypad_real || is_avrcp(path.c_str()))) {
+            continue;
+        }
         auto* indev = try_create_keypad(path.c_str());
         if (indev) {
             lv_indev_set_display(indev, display);

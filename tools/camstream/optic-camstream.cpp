@@ -11,6 +11,12 @@
 // degrees, for a sensor mounted upside down (the CardputerZero's is).
 // Ends on SIGTERM / SIGINT, or when stdout is closed.
 //
+//   optic-camstream still WIDTH HEIGHT OUT.jpg [flip]
+//
+// One photo instead: WIDTH x HEIGHT (the sensor's full field of view), after a few frames for the
+// exposure and white balance to settle, saved as a JPEG. About 1 s on a CardputerZero, where
+// rpicam-still takes 6-8 s. Exits 0 when OUT.jpg is written.
+//
 // build (headers from libcamera-dev of the installed libcamera version):
 //   g++ -O2 -std=c++17 -I<dev>/usr/include/libcamera optic-camstream.cpp -o optic-camstream -lcamera -lcamera-base
 #include <libcamera/libcamera.h>
@@ -25,6 +31,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <vector>
+#include <jpeglib.h>
 
 using namespace libcamera;
 
@@ -34,6 +41,42 @@ static int W, H, stride;
 static std::atomic<bool> stop{false};
 struct Plane { const uint8_t *p; size_t len; };
 static std::map<const FrameBuffer *, std::vector<Plane>> maps;
+static bool still_mode = false;
+static const char *still_out = nullptr;
+static int still_skip = 10;                // frames to let exposure and white balance settle
+static std::atomic<int> still_rc{-1};
+
+// YUV420 planes -> JPEG (quality 92), chroma upsampled per row.
+static bool save_jpeg(const FrameBuffer *fb) {
+    const auto &pl = maps[fb];
+    if (pl.empty()) return false;
+    const uint8_t *Y, *U, *V;
+    if (pl.size() >= 3) { Y = pl[0].p; U = pl[1].p; V = pl[2].p; }
+    else { Y = pl[0].p; U = Y + (size_t)stride * H; V = U + (size_t)(stride / 2) * (H / 2); }
+    FILE *f = fopen(still_out, "wb");
+    if (!f) return false;
+    jpeg_compress_struct c;
+    jpeg_error_mgr e;
+    c.err = jpeg_std_error(&e);
+    jpeg_create_compress(&c);
+    jpeg_stdio_dest(&c, f);
+    c.image_width = W; c.image_height = H; c.input_components = 3; c.in_color_space = JCS_YCbCr;
+    jpeg_set_defaults(&c);
+    jpeg_set_colorspace(&c, JCS_YCbCr);
+    jpeg_set_quality(&c, 92, TRUE);
+    jpeg_start_compress(&c, TRUE);
+    std::vector<uint8_t> row((size_t)W * 3);
+    while (c.next_scanline < c.image_height) {
+        const int y = c.next_scanline;
+        const uint8_t *yr = Y + (size_t)y * stride, *ur = U + (size_t)(y / 2) * (stride / 2), *vr = V + (size_t)(y / 2) * (stride / 2);
+        for (int x = 0; x < W; x++) { row[x * 3] = yr[x]; row[x * 3 + 1] = ur[x / 2]; row[x * 3 + 2] = vr[x / 2]; }
+        JSAMPROW r = row.data();
+        jpeg_write_scanlines(&c, &r, 1);
+    }
+    jpeg_finish_compress(&c);
+    jpeg_destroy_compress(&c);
+    return fclose(f) == 0;
+}
 
 static bool put(const uint8_t *p, size_t n) {
     while (n) {
@@ -47,6 +90,12 @@ static bool put(const uint8_t *p, size_t n) {
 static void completed(Request *req) {
     if (req->status() == Request::RequestCancelled || stop) return;
     const FrameBuffer *fb = req->buffers().at(view);
+    if (still_mode) {
+        if (still_skip-- > 0) { req->reuse(Request::ReuseBuffers); cam->queueRequest(req); return; }
+        still_rc = save_jpeg(fb) ? 0 : 1;
+        stop = true;
+        return;
+    }
     const auto &pl = maps[fb];
     bool ok = true;
     if (pl.size() >= 3) {                                    // one mapping per plane
@@ -69,11 +118,17 @@ static void completed(Request *req) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 4) { fprintf(stderr, "usage: optic-camstream WIDTH HEIGHT FPS [full] [flip]\n"); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: optic-camstream WIDTH HEIGHT FPS [full] [flip]\n"
+                                    "       optic-camstream still WIDTH HEIGHT OUT.jpg [flip]\n"); return 2; }
+    int first = 4;
+    if (!strcmp(argv[1], "still")) {
+        if (argc < 5) { fprintf(stderr, "usage: optic-camstream still WIDTH HEIGHT OUT.jpg [flip]\n"); return 2; }
+        still_mode = true; still_out = argv[4]; argv++; argc--; first = 4;
+    }
     W = atoi(argv[1]); H = atoi(argv[2]);
-    int fps = atoi(argv[3]); if (fps < 1) fps = 30;
+    int fps = still_mode ? 30 : atoi(argv[3]); if (fps < 1) fps = 30;
     bool full = false, flip = false;
-    for (int i = 4; i < argc; i++) {
+    for (int i = first; i < argc; i++) {
         if (!strcmp(argv[i], "full")) full = true;
         else if (!strcmp(argv[i], "flip")) flip = true;
     }
@@ -86,13 +141,14 @@ int main(int argc, char **argv) {
     cam = cm.cameras()[0];
     if (cam->acquire()) { fprintf(stderr, "optic-camstream: the camera is in use\n"); return 1; }
 
-    std::vector<StreamRole> roles = { StreamRole::Viewfinder };
+    if (still_mode) full = false;
+    std::vector<StreamRole> roles = { still_mode ? StreamRole::StillCapture : StreamRole::Viewfinder };
     if (full) roles.push_back(StreamRole::Raw);
     std::unique_ptr<CameraConfiguration> cfg = cam->generateConfiguration(roles);
     if (!cfg) { fprintf(stderr, "optic-camstream: no configuration\n"); return 1; }
     cfg->at(0).size = Size(W, H);
     cfg->at(0).pixelFormat = formats::YUV420;
-    cfg->at(0).bufferCount = 3;
+    cfg->at(0).bufferCount = still_mode ? 2 : 3;
     if (full) {                                              // the largest binned mode: all of the sensor, half its pixels
         Size sensor = cam->properties().get(properties::PixelArraySize).value_or(Size(0, 0));
         if (sensor.width) cfg->at(1).size = Size(sensor.width / 2, sensor.height / 2);
@@ -129,16 +185,20 @@ int main(int argc, char **argv) {
 
     ControlList ctl(cam->controls());
     int64_t us = 1000000 / fps;
-    ctl.set(controls::FrameDurationLimits, Span<const int64_t, 2>({ us, us }));
+    if (still_mode) ctl.set(controls::FrameDurationLimits, Span<const int64_t, 2>({ 10000, 100000 }));   // let exposure choose
+    else ctl.set(controls::FrameDurationLimits, Span<const int64_t, 2>({ us, us }));
     cam->requestCompleted.connect(completed);
     if (cam->start(&ctl)) { fprintf(stderr, "optic-camstream: can't start\n"); return 1; }
     for (auto &r : reqs) cam->queueRequest(r.get());
     fprintf(stderr, "optic-camstream: %dx%d at %d fps%s%s\n", W, H, fps, full ? ", full view" : "", flip ? ", turned 180" : "");
 
-    while (!stop) usleep(50000);
+    for (int waited = 0; !stop; waited += 20) {
+        usleep(20000);
+        if (still_mode && waited > 15000) { fprintf(stderr, "optic-camstream: no frame\n"); break; }
+    }
     cam->stop();
     cam->release();
     cam.reset();
     cm.stop();
-    return 0;
+    return still_mode ? (still_rc == 0 ? 0 : 1) : 0;
 }

@@ -368,6 +368,22 @@ std::string photo_dir() {
 
 // IMX219 through rpicam-vid (YUV420 frames on a pipe) for the viewfinder, and
 // rpicam-still for the photo itself (full 8 MP, saved as JPEG).
+// Wait for a child for at most ms milliseconds; then kill it hard. libcamera programs sometimes
+// hang on the way out (a sensor that did not let go): a plain waitpid() then waits for ever and
+// the camera screen freezes on "hold still". Returns the exit status, -1 if it had to be killed.
+static int wait_or_kill(pid_t p, int ms) {
+    int st = 0;
+    for (int waited = 0; waited < ms; waited += 20) {
+        const pid_t r = waitpid(p, &st, WNOHANG);
+        if (r == p) return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        if (r < 0) return -1;
+        usleep(20000);
+    }
+    kill(p, SIGKILL);
+    waitpid(p, &st, 0);
+    return -1;
+}
+
 class RpiCamera final : public Camera {
 public:
     RpiCamera(std::string vid, std::string still) : vid_(std::move(vid)), still_(std::move(still)) {}
@@ -389,7 +405,7 @@ public:
         running_ = false;
         if (pid_ > 0) {
             kill(pid_, SIGTERM);
-            waitpid(pid_, nullptr, 0);
+            wait_or_kill(pid_, 1500);
             pid_ = -1;
         }
         if (fd_ >= 0) {
@@ -436,9 +452,9 @@ public:
                       static_cast<char*>(nullptr));
                 _exit(127);
             }
-            int st = 1;
-            if (p > 0) waitpid(p, &st, 0);
-            const bool ok = p > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+            // a still takes 3-8 s on a CardputerZero; 20 s means it is stuck: give up rather than freeze
+            const int rc = p > 0 ? wait_or_kill(p, 20000) : -1;
+            const bool ok = rc == 0;
             {
                 std::lock_guard<std::mutex> lock(mu_);
                 snap_ok_ = ok;
@@ -512,7 +528,7 @@ private:
         running_ = false;
         if (pid_ > 0) {
             kill(pid_, SIGTERM);
-            waitpid(pid_, nullptr, 0);
+            wait_or_kill(pid_, 1500);
             pid_ = -1;
         }
         if (fd_ >= 0) {

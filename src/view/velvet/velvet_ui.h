@@ -15,6 +15,7 @@
 #include "shell.h"
 #include "sound.h"
 #include "term.h"
+#include "wifiscan.h"
 
 #include <cstdint>
 #include <initializer_list>
@@ -30,7 +31,7 @@ class AssetManager;
 
 namespace velvet {
 
-enum class Page { Hub, Stats, Wifi, System, Terminal, Camera, Sensors, Browser, Gallery, Music, Pwn, Net, Hdmi, Bluetooth, Remote };
+enum class Page { Hub, Stats, Wifi, System, Terminal, Camera, Sensors, Browser, Gallery, Music, Pwn, Net, Hdmi, Bluetooth, Remote, Analyser };
 
 class VelvetUI {
 public:
@@ -233,7 +234,7 @@ private:
     void ir_sync();
     bool ir_key(uint32_t key, bool long_pressed);
     static void ir_tick_cb(lv_timer_t* t);
-    struct IrRow { int kind; int ref; std::string left, right; };
+    struct IrRow { int kind; int ref; std::string left, right, tag; };   // tag: a word at the far right, before `right`
     std::vector<IrRow> ir_rows();
     void ir_set_hints(int id);
     void ir_flash(const std::string& text);
@@ -246,11 +247,47 @@ private:
     lv_obj_t* ir_hint_{};
     lv_timer_t* ir_timer_{};
     int ir_view_{0}, ir_sel_{0}, ir_top_{0}, ir_hint_id_{-1}, ir_del_row_{-1};
-    uint32_t ir_del_at_{0}, ir_flash_at_{0}, ir_note_seen_{0}, ir_saved_seen_{0};
+    uint32_t ir_del_at_{0}, ir_flash_at_{0}, ir_note_seen_{0}, ir_saved_seen_{0}, ir_gen_seen_{0}, ir_clock_seen_{0};
+    uint32_t an_gen_seen_{0}, an_drawn_at_{0};   // the Analyser: the snapshot that is on the screen, and since when
     std::string ir_text_, ir_info_, ir_filter_, ir_target_, ir_flash_;
     std::vector<std::string> ir_db_path_;   // the database folder shown: kind, brand, ...
     std::vector<int> ir_db_sel_;            // the row that was chosen at each level above
+    // the database by company: typed at its first folder, a company opens its kinds of device
+    std::vector<IrMaker> ir_makers_;        // every company (from the backend, when the browser opens)
+    int ir_maker_{-1};                      // the company being looked at, or -1
+    size_t ir_maker_depth_{0};              // the depth of its folder that was opened from it
+    std::string ir_maker_filter_;           // what had been typed when it was chosen
+    int ir_maker_restore_{-1};
+    bool ir_fire_off_{true}, ir_fire_ran_{false};
+    uint32_t ir_fire_at_{0};                // when it began (for the time gone and left)   // everything off (or on), and whether it was running at the last look              // back on the first folder: the company's row, once it is listed
     bool ir_new_remote_{false}, ir_keep_raw_{false};
+    // find my remote: the buttons being heard are for the search; a button that could not be
+    // looked up is being kept the normal way; which message the card shows
+    bool ir_finding_{false}, ir_keep_caught_{false}, ir_job_ran_{false};
+    bool ir_btn_filter_{false};             // a remote's buttons are being narrowed down by typing (TAB)
+    bool ir_pack_ran_{false}, ir_find_asked_{false};
+    std::string ir_packs_err_seen_;
+    int ir_find_msg_{0};
+    // the Analyser page: a passive look at the Wi-Fi around (networks, protection, warnings)
+    void build_analyser(lv_obj_t* p);
+    void an_render();
+    void an_render_start();
+    void an_render_list();
+    void an_render_detail();
+    void an_render_summary();
+    void an_render_warn();
+    bool an_key(uint32_t key, bool long_pressed);
+    static void an_tick_cb(lv_timer_t* t);
+    void an_set_hints(int id);
+    std::unique_ptr<WifiScan> an_;
+    WsState an_state_{};
+    lv_obj_t* an_box_{};
+    lv_obj_t* an_note_{};
+    lv_obj_t* an_head_{};
+    lv_obj_t* an_hint_{};
+    lv_timer_t* an_timer_{};
+    int an_view_{0}, an_sel_{0}, an_top_{0}, an_hint_id_{-1}, an_warn_{0};
+    std::string an_pick_;   // the chosen network (its address), so the row keeps it while the list re-sorts
     void hdmi_render();
     void hdmi_toggle();
     static void hdmi_tick_cb(lv_timer_t* t);
@@ -369,6 +406,12 @@ private:
     lv_obj_t* hdmi_sub_{};
     lv_obj_t* hdmi_val_{};
     lv_obj_t* hdmi_note_{};
+    lv_obj_t* hdmi_bar_{};      // install progress
+    lv_obj_t* hdmi_hint_{};
+    lv_obj_t* hdmi_row_lbl_{};
+    lv_obj_t* hdmi_start_row_{};
+    lv_obj_t* hdmi_start_lbl_{};
+    std::string hdmi_hint_text_;
     lv_timer_t* hdmi_timer_{};
     int hdmi_busy_{0};        // seconds left to wait for a start / stop to show
     bool hdmi_want_{false};

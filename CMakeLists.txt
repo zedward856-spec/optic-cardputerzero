@@ -637,10 +637,28 @@ target_link_libraries(${PROJECT_NAME}
 # The Remote page's protocol and file-format checks (desktop only): build/desktop/ir_selftest
 if(USE_DESKTOP)
     add_executable(ir_selftest EXCLUDE_FROM_ALL src/view/velvet/ir.cpp)
-    target_compile_definitions(ir_selftest PRIVATE OPTIC_IR_SELFTEST=1 OPTIC_IR_SELFTEST_MAIN=1)
+    target_compile_definitions(ir_selftest PRIVATE OPTIC_IR_SELFTEST=1 OPTIC_IR_SELFTEST_MAIN=1
+        OPTIC_IR_INDEX_FILE="${CMAKE_CURRENT_SOURCE_DIR}/assets/ir/irdb-index.txt"
+        OPTIC_IR_SAMPLE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tools/testdata/ir/Panasonic_A75C4187.ir"
+        OPTIC_IR_FADED_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tools/testdata/ir/hitachi-faded.txt")
     target_compile_options(ir_selftest PRIVATE -Wall -Wextra)
     find_package(Threads REQUIRED)
     target_link_libraries(ir_selftest PRIVATE Threads::Threads)
+endif()
+
+# The Analyser page: its parser, verdicts and warnings (desktop only): build/desktop/wifiscan_selftest
+if(USE_DESKTOP)
+    add_executable(wifiscan_selftest EXCLUDE_FROM_ALL src/view/velvet/wifiscan.cpp)
+    target_compile_definitions(wifiscan_selftest PRIVATE OPTIC_WIFISCAN_SELFTEST_MAIN=1)
+    target_compile_options(wifiscan_selftest PRIVATE -Wall -Wextra)
+    target_link_libraries(wifiscan_selftest PRIVATE Threads::Threads)
+endif()
+
+# The Analyser page's capture helper (Linux only): the one piece that runs with admin rights.
+# Plain C, no libraries. The package installs it as /usr/bin/optic-cardputerzero-wifiscan.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(optic-wifiscan src/tools/optic-wifiscan.c)
+    target_compile_options(optic-wifiscan PRIVATE -Wall -Wextra)
 endif()
 
 # Package deb

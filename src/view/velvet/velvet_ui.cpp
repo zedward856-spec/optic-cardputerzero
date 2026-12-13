@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -30,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include "de_install.h"
 #include <filesystem>
 #include <string>
 
@@ -241,7 +243,7 @@ lv_obj_t* hints_r(lv_obj_t* parent, int32_t right, int32_t y, lv_font_t* font,
 
 // ---- line icons (14x14), drawn in the object's text colour ----
 enum Icon { IcTerminal, IcBrowser, IcMusic, IcCamera, IcGallery, IcSensors, IcPwn, IcStats, IcWifi, IcSystem,
-            IcNet, IcEth, IcTor, IcTailscale, IcSpeed, IcTools, IcOptic, IcHdmi, IcBt, IcIr };
+            IcNet, IcEth, IcTor, IcTailscale, IcSpeed, IcTools, IcOptic, IcHdmi, IcBt, IcIr, IcScan };
 
 // The Optic eye (the logo's two lids and iris halves, logo units 7.5..112.5 x 30..90), [w] px
 // wide with its top-left at (x, y) from (ox, oy). Its height is w * 4 / 7.
@@ -378,6 +380,11 @@ void draw_icon(lv_layer_t* layer, int ic, lv_area_t a, lv_color_t col) {
             rect(8, 12, 1, 1);
             ring(7, 6.5f, 4.2f, 215, 325);
             ring(7, 6.5f, 6.5f, 225, 315);
+            break;
+        case IcScan:  // a magnifier over radio waves
+            ring(5.5f, 5.5f, 4.6f, 0, 360);
+            seg(9.0f, 9.0f, 13.2f, 13.2f, 0.9f);
+            rect(5, 5, 2, 2);
             break;
         case IcHdmi:  // a screen on its stand
             frame(0, 1, 14, 9);
@@ -523,17 +530,18 @@ void set_opa(void* o, int32_t v) {
 bool is_up(uint32_t k) { return k == LV_KEY_UP || k == LV_KEY_LEFT || k == ';' || k == ',' || k == 'f' || k == 'z'; }
 bool is_down(uint32_t k) { return k == LV_KEY_DOWN || k == LV_KEY_RIGHT || k == '.' || k == '/' || k == 'x' || k == 'c'; }
 bool is_enter(uint32_t k) { return k == LV_KEY_ENTER || k == ' '; }
+std::vector<std::string> ir_asset_roots(const app::AssetManager& assets);   // (with the Remote page)
 bool is_left(uint32_t k) { return k == LV_KEY_LEFT || k == ',' || k == '-' || k == 'z'; }
 bool is_right(uint32_t k) { return k == LV_KEY_RIGHT || k == '/' || k == '=' || k == '+' || k == 'c'; }
 bool is_row_up(uint32_t k) { return k == LV_KEY_UP || k == ';' || k == 'f'; }
 bool is_row_down(uint32_t k) { return k == LV_KEY_DOWN || k == '.' || k == 'x'; }
 
 // ---- content ----
-const char* kHubItems[] = {"Terminal", "Browser", "Music", "Camera", "Gallery", "Sensors", "Network", "Bluetooth", "Remote", "HDMI", "System"};
-const Icon kHubIcons[] = {IcTerminal, IcBrowser, IcMusic, IcCamera, IcGallery, IcSensors, IcNet, IcBt, IcIr, IcHdmi, IcSystem};
-const Page kHubPages[] = {Page::Terminal, Page::Browser, Page::Music, Page::Camera, Page::Gallery,
-                          Page::Sensors,  Page::Net,     Page::Bluetooth, Page::Remote, Page::Hdmi, Page::System};
-constexpr int kHubCount = 11;
+const char* kHubItems[] = {"Terminal", "Browser", "Music", "Camera", "Gallery", "Sensors", "Network", "Analyser", "Bluetooth", "Remote", "HDMI", "System"};
+const Icon kHubIcons[] = {IcTerminal, IcBrowser, IcMusic, IcCamera, IcGallery, IcSensors, IcNet, IcScan, IcBt, IcIr, IcHdmi, IcSystem};
+const Page kHubPages[] = {Page::Terminal, Page::Browser, Page::Music, Page::Camera, Page::Gallery, Page::Sensors,
+                          Page::Net,      Page::Analyser, Page::Bluetooth, Page::Remote, Page::Hdmi, Page::System};
+constexpr int kHubCount = 12;
 constexpr int kHubVisible = 5;   // menu rows on screen; the list scrolls past that
 constexpr int32_t kHubY0 = 29;   // first menu row
 constexpr int32_t kHubDy = 24;   // menu row spacing
@@ -759,7 +767,7 @@ void VelvetUI::update_hub_status() {
                 for (const auto& d : b.devices) if (d.connected) { who = d.name; break; }
                 std::snprintf(buf, sizeof buf, "%.16s", who.c_str());
             } else if (kHubPages[i] == Page::Remote) {
-                if (!ir_) ir_ = make_ir();
+                if (!ir_) ir_ = make_ir(ir_asset_roots(assets_));
                 const size_t n = ir_->state().remotes.size();
                 if (n) std::snprintf(buf, sizeof buf, "%zu saved", n);
             } else if (kHubPages[i] == Page::Net) {
@@ -1064,11 +1072,18 @@ void VelvetUI::clear_page_timers() {
     }
     if (ir_box_ && ir_) ir_->record_cancel();   // leaving the page ends a recording
     ir_box_ = ir_note_ = ir_head_ = ir_hint_ = nullptr;
+    if (an_timer_) {
+        lv_timer_delete(an_timer_);
+        an_timer_ = nullptr;
+    }
+    if (an_box_ && an_) an_->stop();   // leaving the page ends the listening: the adapter goes back to Wi-Fi
+    an_box_ = an_note_ = an_head_ = an_hint_ = nullptr;
     if (hdmi_timer_) {
         lv_timer_delete(hdmi_timer_);
         hdmi_timer_ = nullptr;
     }
-    hdmi_big_ = hdmi_sub_ = hdmi_val_ = hdmi_note_ = nullptr;
+    hdmi_big_ = hdmi_sub_ = hdmi_val_ = hdmi_note_ = hdmi_bar_ = hdmi_hint_ = nullptr;
+    hdmi_row_lbl_ = hdmi_start_row_ = hdmi_start_lbl_ = nullptr;
     if (term_timer_) {
         lv_timer_delete(term_timer_);
         term_timer_ = nullptr;
@@ -1160,6 +1175,7 @@ void VelvetUI::build_page(Page page) {
         case Page::Hdmi: build_hdmi(page_); break;
         case Page::Bluetooth: build_bluetooth(page_); break;
         case Page::Remote: build_remote(page_); break;
+        case Page::Analyser: build_analyser(page_); break;
         case Page::Terminal: build_terminal(page_); break;
         case Page::Camera: build_camera(page_); break;
         case Page::Sensors: build_sensors(page_); break;
@@ -1414,17 +1430,426 @@ void VelvetUI::bt_tick_cb(lv_timer_t* t) {
     auto* self = static_cast<VelvetUI*>(lv_timer_get_user_data(t));
     if (!self->bt_ || !self->bt_box_) return;
     if (++self->bt_beat_ % 3 == 0) self->bt_->refresh();
-    self->bt_state_ = self->bt_->state();
+    // the snapshot is small (a few devices and outputs): drawn again only when it differs
+    BtAudioState now = self->bt_->state();
+    const BtAudioState& was = self->bt_state_;
+    bool same = now.available == was.available && now.scanning == was.scanning && now.busy == was.busy && now.note == was.note &&
+                now.default_output == was.default_output && now.devices.size() == was.devices.size() && now.outputs.size() == was.outputs.size() &&
+                now.streams.size() == was.streams.size();
+    for (size_t i = 0; same && i < now.devices.size(); ++i)
+        same = now.devices[i].mac == was.devices[i].mac && now.devices[i].name == was.devices[i].name && now.devices[i].paired == was.devices[i].paired &&
+               now.devices[i].connected == was.devices[i].connected;
+    for (size_t i = 0; same && i < now.outputs.size(); ++i)
+        same = now.outputs[i].sink == was.outputs[i].sink && now.outputs[i].label == was.outputs[i].label && now.outputs[i].bluetooth == was.outputs[i].bluetooth;
+    for (size_t i = 0; same && i < now.streams.size(); ++i)
+        same = now.streams[i].id == was.streams[i].id && now.streams[i].app == was.streams[i].app && now.streams[i].output == was.streams[i].output;
+    if (same) return;
+    self->bt_state_ = std::move(now);
     self->bt_render();
+}
+
+// ---------------------------------------------------------------- Analyser (Wi-Fi, listening only)
+// What the Wi-Fi around says about itself: the networks, how each is protected, what kinds of
+// frames are in the air, and a few signs of trouble. A USB adapter listens (it never sends);
+// the work is in wifiscan.cpp. Views: the start card, the list, one network, the summary, the
+// warnings. TAB goes list -> summary -> warnings; ESC goes back, and from the list it stops.
+namespace {
+enum { kAnStart, kAnList, kAnDetail, kAnSummary, kAnWarn };
+constexpr int kAnVisible = 5;
+
+void an_one_line(lv_obj_t* l, lv_font_t* font, int32_t w) {
+    lv_obj_set_size(l, w, lv_font_get_line_height(font));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+}
+
+// A count in at most four characters: 999, 4.1k, 12k, 1.2M.
+std::string an_count(uint64_t n) {
+    char b[16];
+    if (n < 1000) std::snprintf(b, sizeof b, "%d", static_cast<int>(n));
+    else if (n < 9950) std::snprintf(b, sizeof b, "%.1fk", static_cast<double>(n) / 1e3);
+    else if (n < 999500) std::snprintf(b, sizeof b, "%dk", static_cast<int>((n + 500) / 1000));
+    else if (n < 9950000) std::snprintf(b, sizeof b, "%.1fM", static_cast<double>(n) / 1e6);
+    else std::snprintf(b, sizeof b, "%dM", static_cast<int>((n + 500000) / 1000000));
+    return b;
+}
+
+std::string an_name(const WsNet& n) {
+    if (n.ssid.empty()) return "(hidden network)";
+    return n.hidden ? n.ssid + " (hidden)" : n.ssid;
+}
+}  // namespace
+
+void VelvetUI::build_analyser(lv_obj_t* p) {
+    build_page_chrome(p, "Analyser", false);   // ESC is in the bottom hints: the top has the counts
+    if (!an_) an_ = make_wifiscan();
+    an_head_ = label(p, "", f_.mono10, kFaint, 94, 7);
+    an_one_line(an_head_, f_.mono10, std::max<int32_t>(8, lv_obj_get_style_x(page_status_, LV_PART_MAIN) - 4 - 94));
+    an_box_ = plain(p);
+    lv_obj_set_pos(an_box_, 0, 28);
+    lv_obj_set_size(an_box_, 320, 122);
+    an_note_ = label(p, "", f_.mono10, kGrey, 8, 134);
+    an_one_line(an_note_, f_.mono10, 304);
+    an_hint_ = nullptr;
+    an_hint_id_ = -1;
+    an_view_ = kAnStart;
+    an_sel_ = an_top_ = an_warn_ = 0;
+    an_pick_.clear();
+    an_state_ = an_->state();
+    an_gen_seen_ = an_state_.gen;
+    an_drawn_at_ = lv_tick_get();
+    an_render();
+    an_timer_ = lv_timer_create(an_tick_cb, 300, this);
+}
+
+void VelvetUI::an_set_hints(int id) {
+    if (id == an_hint_id_ && an_hint_) return;
+    if (an_hint_) lv_obj_delete(an_hint_);
+    an_hint_id_ = id;
+    lv_obj_t* p = lv_obj_get_parent(an_box_);
+    switch (id) {
+        case 0: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Start"}, {"ESC", "Back"}}); break;
+        case 1: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"ESC", "Back"}}); break;
+        case 2: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Details"}, {"TAB", "Summary"}, {"ESC", "Stop"}}); break;
+        case 3: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"\xE2\x86\x91\xE2\x86\x93", "Other"}, {"ESC", "List"}}); break;
+        case 4: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"TAB", "Warnings"}, {"ESC", "List"}}); break;
+        case 5: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"\xE2\x86\x91\xE2\x86\x93", "Other"}, {"ESC", "List"}}); break;
+        case 6: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Try again"}, {"ESC", "Back"}}); break;
+        default: an_hint_ = hints_r(p, 316, 151, f_.mono10, {{"ESC", "List"}}); break;
+    }
+}
+
+void VelvetUI::an_render() {
+    if (!an_box_) return;
+    lv_obj_clean(an_box_);
+    const WsState& s = an_state_;
+    const bool live = s.phase == WsPhase::Running;
+    if (!live) an_view_ = kAnStart;
+    else if (an_view_ == kAnStart) an_view_ = kAnList;
+    lv_label_set_text(an_note_, "");
+    switch (an_view_) {
+        case kAnList: an_render_list(); break;
+        case kAnDetail: an_render_detail(); break;
+        case kAnSummary: an_render_summary(); break;
+        case kAnWarn: an_render_warn(); break;
+        default: an_render_start(); break;
+    }
+}
+
+// Before and after the listening: what the page does, or why it can't.
+void VelvetUI::an_render_start() {
+    const WsState& s = an_state_;
+    lv_label_set_text(an_head_, "");
+    lv_obj_t* box = pill(an_box_, 4, 2, 312, 98, kDark, 12);
+    auto lines = [&](const char* title, const std::string& white, const std::string& grey) {
+        label(box, title, f_.mono12, kWhite, 12, 8);
+        lv_obj_t* a = label(box, font_safe_text(f_.mono10, white).c_str(), f_.mono10, kWhite, 12, 30);
+        lv_obj_set_width(a, 288);
+        lv_obj_t* b = label(box, font_safe_text(f_.mono10, grey).c_str(), f_.mono10, kGrey, 12, 62);
+        lv_obj_set_width(b, 288);
+    };
+    const std::string dev = s.iface.empty() ? std::string("The adapter") : s.iface;
+    switch (s.phase) {
+        case WsPhase::Starting:
+            an_set_hints(1);
+            lines("Getting ready...", "Taking " + dev + " off Wi-Fi for now.", "");
+            break;
+        case WsPhase::Stopping:
+            an_set_hints(1);
+            lines("Stopping...", "Giving " + dev + " back to Wi-Fi.", "");
+            break;
+        case WsPhase::NoAdapter:
+            an_set_hints(6);
+            lines("No adapter to listen with", "Plug in a USB Wi-Fi adapter that can\nlisten (monitor mode), then OK.",
+                  "The built-in Wi-Fi is never used for\nthis: it is the device's own link.");
+            break;
+        case WsPhase::NeedAdmin:
+            an_set_hints(6);
+            lines("Needs admin rights", "Run this once in Terminal, then OK:\n" + s.message,
+                  "It lets this app start its listener\nwithout asking for a password.");
+            break;
+        case WsPhase::Failed:
+            an_set_hints(6);
+            lines("Can't listen", s.message, "");
+            break;
+        default:
+            an_set_hints(0);
+            lines("Wi-Fi analyser", "Shows nearby networks, how they are\nprotected and signs of trouble.",
+                  "It only listens: nothing is sent.\n" + (s.iface.empty() ? std::string("The USB adapter's") : s.iface + "'s") +
+                      " Wi-Fi link pauses meanwhile.");
+            lv_label_set_text(an_note_, font_safe_text(f_.mono10, s.message).c_str());
+            break;
+    }
+}
+
+void VelvetUI::an_render_list() {
+    const WsState& s = an_state_;
+    an_set_hints(2);
+    char buf[96];
+    const int n = static_cast<int>(s.nets.size());
+    if (!s.warnings.empty()) std::snprintf(buf, sizeof buf, "%zu warning%s", s.warnings.size(), s.warnings.size() == 1 ? "" : "s");
+    else std::snprintf(buf, sizeof buf, "%d network%s", n, n == 1 ? "" : "s");
+    lv_label_set_text(an_head_, buf);
+    std::snprintf(buf, sizeof buf, "On ch %d   %d frames/s   %d:%02d", s.channel, s.fps, s.seconds / 60, s.seconds % 60);
+    lv_label_set_text(an_note_, buf);
+    if (n == 0) {
+        label(an_box_, "Listening... nothing heard yet", f_.mono10, kWhite, 12, 30);
+        return;
+    }
+    // the chosen network keeps its row while the list re-sorts under it
+    for (int i = 0; i < n; ++i)
+        if (!an_pick_.empty() && s.nets[i].bssid == an_pick_) an_sel_ = i;
+    an_sel_ = std::max(0, std::min(n - 1, an_sel_));
+    an_pick_ = s.nets[an_sel_].bssid;
+    if (an_sel_ < an_top_) an_top_ = an_sel_;
+    if (an_sel_ >= an_top_ + kAnVisible) an_top_ = an_sel_ - kAnVisible + 1;
+    an_top_ = std::max(0, std::min(std::max(0, n - kAnVisible), an_top_));
+    for (int i = 0; i < kAnVisible && an_top_ + i < n; ++i) {
+        const WsNet& net = s.nets[an_top_ + i];
+        const bool sel = an_top_ + i == an_sel_;
+        const int32_t y = 2 + i * 20;
+        if (sel) pill(an_box_, 4, y, 312, 18, kWhite);
+        const uint32_t fg = sel ? kInk : kWhite, dim = sel ? kInk : kGrey;
+        lv_obj_t* bars = plain(an_box_);
+        lv_obj_set_pos(bars, 294, y + 2);
+        lv_obj_set_size(bars, 14, 13);
+        lv_obj_set_style_bg_color(bars, C(fg), 0);
+        lv_obj_set_user_data(bars, reinterpret_cast<void*>(static_cast<intptr_t>(ws_bars(net.signal))));
+        lv_obj_add_event_cb(bars, bars_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+        std::snprintf(buf, sizeof buf, "%-6s %3d", ws_sec_tag(net.sec), net.channel);
+        label(an_box_, buf, f_.mono10, dim, 206, y + 3);
+        const std::string name = (net.warnings ? "! " : "") + (net.ssid.empty() ? std::string("(hidden)") : net.ssid);
+        lv_obj_t* l = label(an_box_, font_safe_text(f_.mono10, name).c_str(), f_.mono10, net.ssid.empty() ? dim : fg, 12, y + 3);
+        an_one_line(l, f_.mono10, 186);
+    }
+    if (n > kAnVisible) {
+        const int32_t track = kAnVisible * 20, th = std::max<int32_t>(8, track * kAnVisible / n);
+        pill(an_box_, 317, 2 + (track - th) * an_top_ / std::max(1, n - kAnVisible), 2, th, kGrey);
+    }
+}
+
+void VelvetUI::an_render_detail() {
+    const WsState& s = an_state_;
+    const int n = static_cast<int>(s.nets.size());
+    if (n == 0) {
+        an_view_ = kAnList;
+        an_render_list();
+        return;
+    }
+    an_set_hints(3);
+    for (int i = 0; i < n; ++i)
+        if (s.nets[i].bssid == an_pick_) an_sel_ = i;
+    an_sel_ = std::max(0, std::min(n - 1, an_sel_));
+    const WsNet& net = s.nets[an_sel_];
+    an_pick_ = net.bssid;
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "%d of %d", an_sel_ + 1, n);
+    lv_label_set_text(an_head_, buf);
+    lv_obj_t* name = label(an_box_, font_safe_text(f_.mono12, an_name(net)).c_str(), f_.mono12, kWhite, 12, 0);
+    an_one_line(name, f_.mono12, 296);
+    auto row = [&](int i, int32_t x, const char* what, const std::string& value, int32_t vx) {
+        label(an_box_, what, f_.mono10, kGrey, x, 19 + i * 14);
+        return label(an_box_, value.c_str(), f_.mono10, kWhite, vx, 19 + i * 14);
+    };
+    row(0, 12, "Address", net.bssid, 84);
+    std::snprintf(buf, sizeof buf, "%d (%s GHz)", net.channel, net.channel <= 14 ? "2.4" : "5");
+    row(1, 12, "Channel", buf, 84);
+    if (net.signal) std::snprintf(buf, sizeof buf, "%d dBm", net.signal); else std::snprintf(buf, sizeof buf, "--");
+    row(1, 196, "Signal", buf, 252);
+    row(2, 12, "Security", ws_sec_name(net), 84);
+    row(3, 12, "WPS", net.info.wps ? "On" : "Off", 84);
+    row(3, 196, "PMF", net.info.pmf_required ? "Required" : net.info.pmf_capable ? "Optional" : "Off", 228);
+    std::snprintf(buf, sizeof buf, net.clients ? "about %d" : "none seen", net.clients);
+    row(4, 12, "Devices", buf, 84);
+    if (net.warnings) row(4, 196, "", net.warnings == 1 ? "! 1 warning" : "! warnings", 220);
+    // the verdict, on a plate of its own
+    lv_obj_t* plate = pill(an_box_, 4, 91, 312, 31, kDark, 8);
+    lv_obj_t* v = label(plate, ws_verdict(net).c_str(), f_.mono10, kWhite, 8, 2);
+    lv_obj_set_width(v, 296);
+    lv_obj_update_layout(v);
+    if (lv_obj_get_height(v) < 20) lv_obj_set_y(v, 9);   // one line: in the middle
+}
+
+void VelvetUI::an_render_summary() {
+    const WsState& s = an_state_;
+    an_set_hints(4);
+    lv_label_set_text(an_head_, "Summary");
+    char buf[64];
+    const int n = static_cast<int>(s.nets.size());
+    std::snprintf(buf, sizeof buf, "%d network%s", n, n == 1 ? "" : "s");
+    label(an_box_, buf, f_.mono10, kWhite, 8, 0);
+    // a grid of "name count" cells, two across
+    auto cell = [&](int i, int32_t y0, const char* what, const std::string& value) {
+        const int32_t x = 8 + (i % 2) * 98, y = y0 + (i / 2) * 13;
+        label(an_box_, what, f_.mono10, kGrey, x, y);
+        lv_obj_t* v = label(an_box_, value.c_str(), f_.mono10, kWhite, 0, y);
+        lv_obj_set_x(v, x + 88 - text_width(v));
+    };
+    int by_sec[kWsSecCount] = {};
+    for (const WsNet& net : s.nets) by_sec[static_cast<int>(net.sec)]++;
+    static const WsSec kOrder[] = {WsSec::Open, WsSec::Owe, WsSec::Wep, WsSec::Wpa, WsSec::Wpa2,
+                                   WsSec::Wpa2Wpa3, WsSec::Wpa3, WsSec::Enterprise, WsSec::Unknown};
+    int at = 0;
+    for (WsSec k : kOrder)
+        if (by_sec[static_cast<int>(k)] && at < 8) cell(at++, 13, ws_sec_tag(k), std::to_string(by_sec[static_cast<int>(k)]));
+    const WsCounters& c = s.counters;
+    std::snprintf(buf, sizeof buf, "%s frames, %d/s", an_count(c.total()).c_str(), s.fps);
+    label(an_box_, buf, f_.mono10, kWhite, 8, 68);
+    cell(0, 81, "Beacon", an_count(c.beacons));
+    cell(1, 81, "Data", an_count(c.data));
+    cell(2, 81, "Probe", an_count(c.probe_req));
+    cell(3, 81, "Ctrl", an_count(c.control));
+    cell(4, 81, "Deauth", an_count(c.deauth));
+    cell(5, 81, "Other", an_count(c.mgmt_other));
+
+    // how many networks sit on each channel: 2.4 GHz above, 5 GHz below
+    static const int k24[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    static const int k5[] = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165};
+    auto chart = [&](const char* title, const int* chans, int count, int32_t y0, int32_t pitch, int32_t bar_w, int32_t h,
+                     std::initializer_list<int> marks) {
+        const int32_t x0 = 204;
+        label(an_box_, title, f_.mono10, kGrey, x0, y0);
+        int most = 4;   // (so one network alone does not fill the chart)
+        std::vector<int> per(static_cast<size_t>(count), 0);
+        for (const WsNet& net : s.nets)
+            for (int i = 0; i < count; ++i)
+                if (net.channel == chans[i]) most = std::max(most, ++per[static_cast<size_t>(i)]);
+        const int32_t base = y0 + 14 + h;
+        for (int i = 0; i < count; ++i) {
+            const int32_t x = x0 + i * pitch;
+            pill(an_box_, x, base, bar_w, 1, kFaint, 0);
+            const int v = per[static_cast<size_t>(i)];
+            if (v) pill(an_box_, x, base - std::max<int32_t>(2, h * v / most), bar_w, std::max<int32_t>(2, h * v / most), kWhite, 0);
+            for (int m : marks)
+                if (m == chans[i]) label(an_box_, std::to_string(m).c_str(), f_.mono10, kFaint, x, base + 2);
+        }
+    };
+    chart("2.4 GHz", k24, 13, 0, 8, 6, 22, {1, 6, 11});
+    chart("5 GHz", k5, 25, 62, 4, 3, 22, {36, 100, 149});
+}
+
+void VelvetUI::an_render_warn() {
+    const WsState& s = an_state_;
+    const int n = static_cast<int>(s.warnings.size());
+    lv_obj_t* box = pill(an_box_, 4, 2, 312, 120, kDark, 12);
+    if (n == 0) {
+        an_set_hints(7);
+        lv_label_set_text(an_head_, "No warnings");
+        label(box, "Nothing odd so far", f_.mono12, kWhite, 12, 8);
+        lv_obj_t* t = label(box, "No sign of a copied network or of devices being knocked off. That is good news, not a guarantee: "
+                                 "this page only knows what was on the air while it listened.", f_.mono10, kWhite, 12, 30);
+        lv_obj_set_width(t, 288);
+        return;
+    }
+    an_set_hints(n > 1 ? 5 : 7);
+    an_warn_ = std::max(0, std::min(n - 1, an_warn_));
+    const WsWarning& w = s.warnings[an_warn_];
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "Warning %d/%d", an_warn_ + 1, n);
+    lv_label_set_text(an_head_, buf);
+    label(box, w.title.c_str(), f_.mono12, kWhite, 12, 8);
+    lv_obj_t* t = label(box, font_safe_text(f_.mono10, w.text).c_str(), f_.mono10, kWhite, 12, 30);
+    lv_obj_set_width(t, 288);
+}
+
+bool VelvetUI::an_key(uint32_t key, bool long_pressed) {
+    if (!an_ || !an_box_) return false;
+    if (long_pressed) return false;   // hold ESC and the like: as on every page
+    an_state_ = an_->state();
+    const WsState& s = an_state_;
+    const bool back = key == LV_KEY_ESC || key == LV_KEY_BACKSPACE;
+    const bool tab = key == LV_KEY_NEXT || key == '\t';
+    const int n = static_cast<int>(s.nets.size());
+    if (s.phase != WsPhase::Running) an_view_ = kAnStart;
+    else if (an_view_ == kAnStart) an_view_ = kAnList;
+    auto pick = [&](int i) {
+        if (n == 0) return;
+        an_sel_ = (i + n) % n;
+        an_pick_ = s.nets[an_sel_].bssid;
+        sound_->play(Sfx::Move);
+    };
+    switch (an_view_) {
+        case kAnStart:
+            if (back) return false;   // the page closes the usual way (and that stops anything running)
+            if (is_enter(key) && s.phase != WsPhase::Starting && s.phase != WsPhase::Stopping) {
+                an_->start();
+                an_sel_ = an_top_ = an_warn_ = 0;
+                an_pick_.clear();
+                sound_->play(Sfx::Open);
+            }
+            break;
+        case kAnList:
+            if (back) {
+                an_->stop();
+                sound_->play(Sfx::ToggleOff);
+            } else if (is_row_up(key)) pick(an_sel_ - 1);
+            else if (is_row_down(key)) pick(an_sel_ + 1);
+            else if (is_enter(key) && n > 0) {
+                an_view_ = kAnDetail;
+                sound_->play(Sfx::Open);
+            } else if (tab) {
+                an_view_ = kAnSummary;
+                sound_->play(Sfx::Move);
+            }
+            break;
+        case kAnDetail:
+            if (back) an_view_ = kAnList;
+            else if (is_row_up(key) || is_left(key)) pick(an_sel_ - 1);
+            else if (is_row_down(key) || is_right(key)) pick(an_sel_ + 1);
+            else if (tab) an_view_ = kAnSummary;
+            break;
+        case kAnSummary:
+            if (back) an_view_ = kAnList;
+            else if (tab) {
+                an_view_ = kAnWarn;
+                an_warn_ = 0;
+                sound_->play(Sfx::Move);
+            }
+            break;
+        case kAnWarn: {
+            const int wn = static_cast<int>(s.warnings.size());
+            if (back || tab) an_view_ = kAnList;
+            else if (wn > 1 && (is_row_up(key) || is_left(key))) an_warn_ = (an_warn_ + wn - 1) % wn;
+            else if (wn > 1 && (is_row_down(key) || is_right(key))) an_warn_ = (an_warn_ + 1) % wn;
+            break;
+        }
+        default: break;
+    }
+    an_state_ = an_->state();
+    an_render();
+    return true;
+}
+
+void VelvetUI::an_tick_cb(lv_timer_t* t) {
+    auto* self = static_cast<VelvetUI*>(lv_timer_get_user_data(t));
+    if (!self->an_ || !self->an_box_) return;
+    // Drawn again only when the backend says something changed; while it listens (the counts
+    // move all the time) once a second, which is as fast as they can be read. Keys draw at once.
+    const uint32_t gen = self->an_->generation();
+    if (gen == self->an_gen_seen_) return;
+    if (self->an_state_.phase == WsPhase::Running && lv_tick_elaps(self->an_drawn_at_) < 1000) return;
+    self->an_state_ = self->an_->state();
+    self->an_gen_seen_ = self->an_state_.gen;
+    self->an_drawn_at_ = lv_tick_get();
+    self->an_render();
 }
 
 // ---------------------------------------------------------------- Remote (infrared)
 // Saved remotes (Flipper .ir files), their buttons, recording a button from a real remote and
-// the online Flipper-IRDB: one page, seven screens. The lists look and move like Bluetooth's;
+// the Flipper-IRDB database (online, or downloaded once onto the device), and "find my remote":
+// press a button of a remote and the database says which remotes it could be: those that have
+// that very code, or, for a remote whose signals are no known protocol (an air conditioner
+// sends its whole state each time), those whose recordings are most like it. One page. The lists look and move like Bluetooth's;
 // names are typed like a Wi-Fi password. ESC goes back one screen.
+// "Extra remotes": packs of other databases (SmartIR's air conditioners, model by model) from
+// Optic's own repository, installed and removed one by one; an installed pack is one more
+// folder of the database and one more place "find my remote" looks in. A remote of hundreds of
+// buttons (every state of an air conditioner) is narrowed down by typing: TAB, then "cool 24".
 namespace {
-enum { kIrList, kIrRemote, kIrNameRemote, kIrRecWait, kIrRecCaught, kIrNameButton, kIrDb };
-enum { kIrRowRemote, kIrRowRecordNew, kIrRowOnline, kIrRowButton, kIrRowRecordMore, kIrRowEntry };
+enum { kIrList, kIrRemote, kIrNameRemote, kIrRecWait, kIrRecCaught, kIrNameButton, kIrDb, kIrFind, kIrFindMsg, kIrOffline, kIrPacks, kIrPackJob, kIrMaker, kIrFire };
+enum { kIrRowRemote, kIrRowRecordNew, kIrRowOnline, kIrRowButton, kIrRowRecordMore, kIrRowEntry,
+       kIrRowFind, kIrRowOffline, kIrRowFindMore, kIrRowCandidate, kIrRowKeep, kIrRowPacks, kIrRowPack, kIrRowMaker, kIrRowMakerKind, kIrRowFireOff, kIrRowFireOn };
+constexpr size_t kIrManyButtons = 12;   // a remote with more than this many offers the filter
+enum { kIrMsgMissing, kIrMsgNone };   // what the find-my-remote card says
 constexpr int kIrVisible = 5;
 constexpr size_t kIrRemoteNameMax = 24, kIrButtonNameMax = 20, kIrFilterMax = 16;
 constexpr uint32_t kIrFlashMs = 3000;
@@ -1436,6 +1861,40 @@ std::string ir_pretty(std::string s) {
     return s;
 }
 
+// Where a database file is, short enough for the right of a row: "TVs/LG/LG_55UH8509.ir" ->
+// "TVs / LG"; when that is long, the brand alone.
+std::string ir_where(const std::string& path, size_t max = 18) {
+    const size_t file = path.rfind('/');
+    if (file == std::string::npos) return "";
+    std::string dir = path.substr(0, file), all;
+    for (char c : dir) all += c == '/' ? std::string(" / ") : std::string(1, c == '_' ? ' ' : c);
+    if (all.size() <= max) return all;
+    std::string last = ir_pretty(dir.substr(dir.rfind('/') == std::string::npos ? 0 : dir.rfind('/') + 1));
+    if (last.size() > max) last = last.substr(0, max - 2) + "..";
+    return last;
+}
+
+// The same for a row that has a likeness word too, so less room: when the file is named after
+// its brand ("ACs/Panasonic/Panasonic_A75C4187.ir") the kind of device alone, "ACs".
+std::string ir_where_short(const std::string& path) {
+    const size_t file = path.rfind('/'), kind = path.find('/');
+    if (file == std::string::npos) return "";
+    const std::string brand = path.substr(kind == file ? 0 : kind + 1, kind == file ? file : file - kind - 1);
+    bool named = path.size() - file - 1 >= brand.size();
+    for (size_t i = 0; named && i < brand.size(); ++i)
+        named = std::tolower(static_cast<unsigned char>(path[file + 1 + i])) == std::tolower(static_cast<unsigned char>(brand[i]));
+    if (!named) return ir_where(path, 15);
+    std::string k = ir_pretty(path.substr(0, kind));
+    if (k.size() > 12) k = k.substr(0, 10) + "..";
+    return k;
+}
+
+std::vector<std::string> ir_asset_roots(const app::AssetManager& assets) {
+    std::vector<std::string> r;
+    for (const auto& p : assets.roots()) r.push_back(p.string());
+    return r;
+}
+
 std::string ir_join(const std::vector<std::string>& parts, const char* sep) {
     std::string r;
     for (const auto& p : parts) r += (r.empty() ? "" : sep) + p;
@@ -1443,14 +1902,53 @@ std::string ir_join(const std::vector<std::string>& parts, const char* sep) {
 }
 
 // True if a word of [name] starts with [filter] (lower case): "so" finds Sony, not Panasonic.
-// '_' and ' ' count as the same.
+// '_' and ' ' count as the same; '+' and '-' begin a word too ("RAC-10EH1+RAS-10EH1": "ras").
+// A filter of several words wants each of them: "cool 24" finds "Cool 24 Auto", "24 au" too.
 bool ir_matches(const std::string& name, const std::string& filter) {
     if (filter.empty()) return true;
     std::string low;
     for (char c : name) low += c == '_' ? ' ' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    for (size_t at = low.find(filter); at != std::string::npos; at = low.find(filter, at + 1))
-        if (at == 0 || low[at - 1] == ' ' || low[at - 1] == '-') return true;
-    return false;
+    size_t from = 0;
+    while (from < filter.size()) {
+        const size_t sp = std::min(filter.find(' ', from), filter.size());
+        const std::string word = filter.substr(from, sp - from);
+        from = sp + 1;
+        if (word.empty()) continue;
+        bool found = false;
+        for (size_t at = low.find(word); at != std::string::npos && !found; at = low.find(word, at + 1))
+            found = at == 0 || low[at - 1] == ' ' || low[at - 1] == '-' || low[at - 1] == '+';
+        if (!found) return false;
+    }
+    return true;
+}
+
+// "10.1 MB", "0.4 MB"
+std::string ir_mb(long long bytes) {
+    char buf[24];
+    std::snprintf(buf, sizeof buf, "%.1f MB", static_cast<double>(bytes) / 1e6);
+    return buf;
+}
+
+// What a pack is called, for a path in it ("@smartir/ACs/..."); "" for the main database.
+std::string ir_pack_title(const IrState& s, const std::string& path) {
+    std::string id, rest;
+    if (!ir_pack_split(path, id, rest)) return "";
+    for (const IrPack& p : s.packs)
+        if (p.id == id) return p.title;
+    return id;
+}
+
+// A path without its pack: "@smartir/ACs/Hitachi/x.ir" -> "ACs/Hitachi/x.ir".
+std::string ir_inner_path(const std::string& path) {
+    std::string id, rest;
+    return ir_pack_split(path, id, rest) ? rest : path;
+}
+
+// A company's folder as its row says it: "TVs/Sony" -> "TVs", "@smartir/ACs/Sony" -> "ACs (SmartIR)".
+std::string ir_maker_kind(const IrState& s, const std::string& folder) {
+    const std::string pack = ir_pack_title(s, folder), inner = ir_inner_path(folder);
+    const std::string kind = ir_pretty(inner.substr(0, inner.find('/')));
+    return pack.empty() ? kind : kind + " (" + pack + ")";
 }
 
 // One line of [w] pixels; what does not fit ends in dots (without a height the label would wrap).
@@ -1468,22 +1966,63 @@ std::vector<VelvetUI::IrRow> VelvetUI::ir_rows() {
             r.push_back({kIrRowRemote, static_cast<int>(i), s.remotes[i].name,
                          std::to_string(s.remotes[i].buttons) + (s.remotes[i].buttons == 1 ? " button" : " buttons")});
         r.push_back({kIrRowRecordNew, 0, "Record a new remote", "OK"});
-        r.push_back({kIrRowOnline, 0, "Find a device online", "OK"});
+        r.push_back({kIrRowFind, 0, "Find my remote", "OK"});
+        r.push_back({kIrRowOnline, 0, s.db_local ? "Find a device" : "Find a device online", "OK"});
+        if (s.db_local) r.push_back({kIrRowOffline, 0, "Update offline remotes", std::to_string(s.db_count)});
+        else r.push_back({kIrRowOffline, 0, "Download all remotes", std::to_string(kIrDbDownloadMb) + " MB"});
+        r.push_back({kIrRowPacks, 0, "Extra remotes", s.packs_installed ? std::to_string(s.packs_installed) + " installed" : "none yet"});
+        r.push_back({kIrRowFireOff, 0, "Turn everything off", "OK"});
+        r.push_back({kIrRowFireOn, 0, "Turn everything on", "OK"});
     } else if (ir_view_ == kIrRemote) {
+        const bool narrowed = ir_btn_filter_ && !ir_filter_.empty();
         for (size_t i = 0; i < s.buttons.size(); ++i)
-            r.push_back({kIrRowButton, static_cast<int>(i), s.buttons[i].name, s.buttons[i].raw ? "raw" : ir_describe(s.buttons[i])});
-        r.push_back({kIrRowRecordMore, 0, "Record another button", "OK"});
-    } else if (ir_view_ == kIrDb && !s.db_busy && s.db_error.empty() && s.db_path == ir_join(ir_db_path_, "/")) {
-        for (size_t i = 0; i < s.db.size(); ++i)
-            if (ir_matches(s.db[i].name, ir_filter_))
-                r.push_back({kIrRowEntry, static_cast<int>(i), ir_pretty(s.db[i].name), s.db[i].folder ? ">" : ""});
+            if (!narrowed || ir_matches(s.buttons[i].name, ir_filter_))
+                r.push_back({kIrRowButton, static_cast<int>(i), s.buttons[i].name, s.buttons[i].raw ? "raw" : ir_describe(s.buttons[i])});
+        if (!ir_btn_filter_) r.push_back({kIrRowRecordMore, 0, "Record another button", "OK"});
+    } else if (ir_view_ == kIrDb) {
+        if (!s.db_busy && s.db_error.empty() && s.db_path == ir_join(ir_db_path_, "/")) {
+            for (size_t i = 0; i < s.db.size(); ++i) {
+                const IrDbEntry& e = s.db[i];   // an installed pack: by its title, marked as a pack
+                if (ir_matches(e.title.empty() ? e.name : e.title, ir_filter_))
+                    r.push_back({kIrRowEntry, static_cast<int>(i), e.title.empty() ? ir_pretty(e.name) : e.title, !e.title.empty() ? "pack >" : e.folder ? ">" : ""});
+            }
+        }
+        // typed on the first folder: the companies too (they come from the lookup list, so they
+        // are there even while GitHub is being asked for the kinds)
+        if (ir_db_path_.empty() && !ir_filter_.empty())
+            for (size_t i = 0; i < ir_makers_.size(); ++i) {
+                const IrMaker& m = ir_makers_[i];
+                if (!ir_matches(m.name, ir_filter_)) continue;
+                const std::string right = m.folders.size() == 1 ? ir_maker_kind(s, m.folders[0]) + " >" : std::to_string(m.folders.size()) + " kinds >";
+                r.push_back({kIrRowMaker, static_cast<int>(i), ir_pretty(m.name), right});
+            }
+    } else if (ir_view_ == kIrMaker && ir_maker_ >= 0 && ir_maker_ < static_cast<int>(ir_makers_.size())) {
+        const IrMaker& m = ir_makers_[ir_maker_];
+        for (size_t i = 0; i < m.folders.size(); ++i)
+            r.push_back({kIrRowMakerKind, static_cast<int>(i), ir_maker_kind(s, m.folders[i]),
+                         std::to_string(m.remotes[i]) + (m.remotes[i] == 1 ? " remote >" : " remotes >")});
+    } else if (ir_view_ == kIrPacks) {
+        for (size_t i = 0; i < s.packs.size(); ++i) {
+            const IrPack& k = s.packs[i];
+            r.push_back({kIrRowPack, static_cast<int>(i), k.title, k.have.empty() ? ir_mb(k.download) : !k.version.empty() && k.version != k.have ? "update" : "installed"});
+        }
+    } else if (ir_view_ == kIrFind) {
+        r.push_back({kIrRowFindMore, 0, "Press another button", "OK"});
+        for (size_t i = 0; i < s.find.size(); ++i) {
+            const std::string& path = s.find[i].path;
+            const std::string pack = ir_pack_title(s, path), inner = ir_inner_path(path);   // a pack's remote: where = the pack
+            r.push_back({kIrRowCandidate, static_cast<int>(i), ir_pretty(path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1)),
+                         !pack.empty() ? pack.substr(0, 12) : s.find_closest ? ir_where_short(inner) : ir_where(inner), s.find_closest ? ir_like_word(s.find[i].like) : ""});
+        }
+        // by likeness nothing is certain: what was heard can also be kept as it is
+        if (s.find_closest && s.rec == IrRec::Caught) r.push_back({kIrRowKeep, 0, "Keep it as my own remote", "OK", ""});
     }
     return r;
 }
 
 void VelvetUI::build_remote(lv_obj_t* p) {
     build_page_chrome(p, "Remote", false);   // ESC is in the bottom hints: the top has the remote's name
-    if (!ir_) ir_ = make_ir();
+    if (!ir_) ir_ = make_ir(ir_asset_roots(assets_));
     ir_head_ = label(p, "", f_.mono10, kFaint, 78, 7);
     ir_one_line(ir_head_, f_.mono10, std::max<int32_t>(8, lv_obj_get_style_x(page_status_, LV_PART_MAIN) - 4 - 78));
     ir_box_ = plain(p);
@@ -1500,10 +2039,17 @@ void VelvetUI::build_remote(lv_obj_t* p) {
     ir_filter_.clear();
     ir_db_path_.clear();
     ir_db_sel_.clear();
+    ir_finding_ = ir_keep_caught_ = false;
+    ir_btn_filter_ = ir_find_asked_ = false;
     ir_->open("");
     ir_state_ = ir_->state();
+    ir_job_ran_ = ir_state_.db_job != IrDbJob::None;
+    ir_pack_ran_ = ir_state_.pack_job != IrPackJob::None;
+    ir_packs_err_seen_ = ir_state_.packs_error;
     ir_note_seen_ = ir_state_.note_id;   // what happened before the page opened is old news
     ir_saved_seen_ = ir_state_.saved_id;
+    ir_gen_seen_ = ir_state_.gen;
+    ir_clock_seen_ = 0;
     ir_render();
     ir_timer_ = lv_timer_create(ir_tick_cb, 300, this);
 }
@@ -1523,6 +2069,16 @@ void VelvetUI::ir_set_hints(int id) {
         case 5: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Name it"}, {"ESC", "Cancel"}}); break;
         case 6: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Again"}, {"ESC", "Back"}}); break;
         case 7: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Save"}, {"ESC", "Cancel"}}); break;
+        case 9: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Pick"}, {"TAB", "Narrow"}, {"ESC", "Back"}}); break;
+        case 11: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Record it"}, {"ESC", "Back"}}); break;
+        case 12: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"ESC", "Back"}}); break;
+        case 13: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Download"}, {"ESC", "Back"}}); break;
+        case 14: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Update"}, {"ESC", "Back"}}); break;
+        case 15: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Install"}, {"TAB", "Refresh"}, {"ESC", "Back"}}); break;
+        case 16: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Send"}, {"TAB", "Filter"}, {"ESC", "Back"}}); break;   // (DEL deletes here too)
+        case 18: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Update"}, {"DEL", "Remove"}, {"ESC", "Back"}}); break;
+        case 19: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"ESC", "Stop"}}); break;
+        case 17: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Send"}, {"DEL", "Erase"}, {"ESC", "All buttons"}}); break;
         default: ir_hint_ = hints_r(p, 316, 151, f_.mono10, {{"OK", "Open"}, {"ESC", "Back"}}); break;
     }
 }
@@ -1541,17 +2097,59 @@ void VelvetUI::ir_sync() {
         ir_note_seen_ = s.note_id;
         ir_flash(s.note);
     }
-    if (ir_view_ == kIrRecWait && s.rec == IrRec::Caught) {
+    if (ir_view_ == kIrRecWait && s.rec == IrRec::Caught && ir_finding_ && !ir_find_asked_) {
+        // find my remote: the button goes into the search, by its code or, when no remote has
+        // a pressed code, by likeness; one that is like nothing can still be kept the normal way
+        ir_->find_add();
+        ir_state_ = ir_->state();   // (s is ir_state_)
+        ir_find_asked_ = true;
+    }
+    if (ir_view_ != kIrRecWait || !ir_finding_) ir_find_asked_ = false;
+    if (ir_find_asked_ && !s.find_busy) {   // looked up (with packs installed: a moment after it was asked)
+        ir_find_asked_ = false;
+        if (s.find_total == 0) {
+            ir_view_ = kIrFindMsg;
+            ir_find_msg_ = kIrMsgNone;
+        } else {
+            ir_view_ = kIrFind;
+            ir_top_ = 0;
+            ir_sel_ = !s.find_closest && s.find_all >= 1 && s.find_all <= 2 ? 1 : 0;   // few left: on the best; else on "another button"
+        }
+        sound_->play(Sfx::Open);
+    } else if (ir_view_ == kIrRecWait && s.rec == IrRec::Caught) {
         ir_view_ = kIrRecCaught;
         ir_keep_raw_ = false;
         sound_->play(Sfx::Open);
     }
     if (s.saved_id != ir_saved_seen_) {
         ir_saved_seen_ = s.saved_id;
-        if (ir_view_ == kIrDb && !s.open.empty()) {
+        if ((ir_view_ == kIrDb || ir_view_ == kIrFind) && !s.open.empty()) {
             ir_view_ = kIrRemote;
+            ir_finding_ = false;
+            ir_btn_filter_ = false;
+            ir_filter_.clear();
             ir_sel_ = ir_top_ = 0;
         }
+    }
+    // everything off / on is over (sent, stopped, or the transmitter failed): back on its row
+    if (ir_view_ == kIrFire && s.fire == IrFire::None && ir_fire_ran_) {
+        ir_view_ = kIrList;
+        ir_sel_ = static_cast<int>(s.remotes.size()) + (ir_fire_off_ ? 5 : 6);
+        ir_top_ = 0;
+    }
+    ir_fire_ran_ = s.fire != IrFire::None;
+    // the download for offline use is over (done, failed or stopped): its card closes, the
+    // list's note row says how it went
+    const bool job = s.db_job != IrDbJob::None;
+    if (ir_job_ran_ && !job && ir_view_ == kIrOffline) ir_view_ = kIrList;
+    ir_job_ran_ = job;
+    // the same for a pack that was being installed: back to the list of packs
+    const bool pack_job = s.pack_job != IrPackJob::None;
+    if (ir_pack_ran_ && !pack_job && ir_view_ == kIrPackJob) ir_view_ = kIrPacks;
+    ir_pack_ran_ = pack_job;
+    if (s.packs_error != ir_packs_err_seen_) {   // why the list of packs could not be had, once
+        ir_packs_err_seen_ = s.packs_error;
+        if (!s.packs_error.empty() && ir_view_ == kIrPacks && !s.packs.empty()) ir_flash(s.packs_error);
     }
 }
 
@@ -1590,9 +2188,97 @@ void VelvetUI::ir_render() {
             head = ir_target_;
             card("Name this button", ir_keep_raw_ || !s.caught_decoded ? "raw timings" : ir_describe(s.caught), ir_info_, "", true);
             break;
+        case kIrFindMsg:
+            head = "Find my remote";
+            if (ir_find_msg_ == kIrMsgNone) {
+                ir_set_hints(11);
+                if (s.caught_decoded) std::snprintf(buf, sizeof buf, "None of the %d remotes listed has\n%s.", s.find_listed, ir_describe(s.caught).c_str());
+                else std::snprintf(buf, sizeof buf, "Nothing among the %d remotes\nlisted is like this signal.", s.find_listed);
+                card("No match", buf, "", "OK records it as your own remote", false);
+            } else {
+                ir_set_hints(12);
+                card("Find my remote", s.find_error.empty() ? "The lookup list is missing" : s.find_error, "It comes with the app's package.", "", false);
+            }
+            break;
+        case kIrOffline:
+            head = "Offline";
+            if (s.db_job == IrDbJob::None) {
+                ir_set_hints(s.db_local ? 14 : 13);
+                if (s.db_local) {
+                    std::snprintf(buf, sizeof buf, "On this device, %d remotes.\nOK downloads them afresh (%d MB).", s.db_count, kIrDbDownloadMb);
+                    card("Offline remotes", buf, "", "Back on the list, DEL removes them", false);
+                } else {
+                    std::snprintf(buf, sizeof buf, "Puts the main database on this\ndevice: one download of about %d MB.", kIrDbDownloadMb);
+                    card("Offline remotes", buf, "", "Then GitHub is not needed any more", false);
+                }
+            } else {
+                ir_set_hints(3);
+                const char* stop = "ESC stops it, nothing is changed";
+                if (s.db_job == IrDbJob::Downloading) {
+                    // (from Optic's repository the size is known; GitHub's own archive is about 18 MB)
+                    if (s.db_total > 0) std::snprintf(buf, sizeof buf, "%.1f MB of %.1f MB", static_cast<double>(s.db_bytes) / 1e6, static_cast<double>(s.db_total) / 1e6);
+                    else std::snprintf(buf, sizeof buf, "%.1f MB", static_cast<double>(s.db_bytes) / 1e6);
+                    card("Downloading...", buf, "", stop, false);
+                } else if (s.db_job == IrDbJob::Unpacking) {
+                    card("Unpacking the remote list...", "Keeping only the remotes' files.", "", stop, false);
+                } else {
+                    card("Making the lookup list...", "So \"Find my remote\" knows them all.", "", stop, false);
+                }
+            }
+            break;
+        case kIrPackJob: {
+            ir_set_hints(3);
+            std::string title = s.pack_job_id;
+            for (const IrPack& k : s.packs)
+                if (k.id == s.pack_job_id) title = k.title;
+            head = title;
+            const char* stop = "ESC stops it, nothing is changed";
+            if (s.pack_job == IrPackJob::Downloading) {
+                std::snprintf(buf, sizeof buf, "%.1f MB of %.1f MB", static_cast<double>(s.pack_bytes) / 1e6, static_cast<double>(s.pack_total) / 1e6);
+                card("Downloading...", buf, "", stop, false);
+            } else if (s.pack_job == IrPackJob::Checking) {
+                card("Checking it...", "Is it what the list of packs says?", "", stop, false);
+            } else {
+                card("Unpacking...", "Its remotes and its lookup lists.", "", stop, false);
+            }
+            break;
+        }
+        case kIrFire: {
+            ir_set_hints(19);
+            const bool off = ir_fire_off_;
+            head = off ? "Everything off" : "Everything on";
+            if (s.fire == IrFire::None) {
+                card(off ? "Turning everything off" : "Turning everything on", "Getting the codes ready...", "", "", false);
+                break;
+            }
+            // how far: percent tried, the time gone and the time left (from the pace so far;
+            // before the first code is out, from what a frame and its pause take)
+            const int total = std::max(1, s.fire_total), done = std::min(s.fire_done, total);
+            const int pct = done * 100 / total;
+            const uint32_t gone_ms = lv_tick_elaps(ir_fire_at_);
+            const long left_ms = done > 0 ? static_cast<long>(static_cast<double>(gone_ms) / done * (total - done))
+                                          : static_cast<long>(total - done) * (110 + kIrFireGapMs);
+            auto clock_text = [](long ms) {
+                char t[24];
+                const long sec = (ms + 999) / 1000;
+                std::snprintf(t, sizeof t, "%ld:%02ld", sec / 60, sec % 60);
+                return std::string(t);
+            };
+            std::snprintf(buf, sizeof buf, "%d%% tried  %d of %d", pct, done, total);
+            const std::string times = clock_text(static_cast<long>(gone_ms)) + " gone   " + clock_text(left_ms) + " left";
+            card(off ? "Turning everything off..." : "Turning everything on...", buf, times, "Now: " + s.fire_now, false);
+            lv_obj_t* box = lv_obj_get_child(ir_box_, 0);   // a bar of how far it is, beside the percent
+            pill(box, 196, 32, 104, 10, kBg, 5);
+            pill(box, 196, 32, std::max<int32_t>(10, 104 * pct / 100), 10, kWhite, 5);
+            break;
+        }
         case kIrRecWait:
-            head = ir_target_;
-            if (s.rec == IrRec::Failed) {
+            head = ir_finding_ ? "Find my remote" : ir_target_;
+            if (ir_finding_ && s.rec == IrRec::Caught) {   // heard; being looked up in the packs' lists too
+                ir_set_hints(3);
+                std::snprintf(buf, sizeof buf, "Among %d remotes,\nthe extra packs' too.", s.find_listed);
+                card("Looking it up...", buf, "", "", false);
+            } else if (s.rec == IrRec::Failed) {
                 ir_set_hints(6);
                 card("Can't listen", s.rec_error, "", "", false);
             } else if (s.rec == IrRec::Nothing) {
@@ -1601,7 +2287,11 @@ void VelvetUI::ir_render() {
             } else {
                 ir_set_hints(3);
                 std::snprintf(buf, sizeof buf, "Gives up in %d s", std::max(0, s.rec_left_s));
-                card("Listening...", "Point the remote at the\nCardputerZero and press the button.", "", buf, false);
+                card("Listening...",
+                     !ir_finding_ ? "Point the remote at the\nCardputerZero and press the button."
+                     : s.find_pressed.empty() ? "Point any remote at the\nCardputerZero and press a button."
+                                              : "Press another button to narrow it\ndown: the same remote.",
+                     "", buf, false);
             }
             break;
         case kIrRecCaught: {
@@ -1617,7 +2307,7 @@ void VelvetUI::ir_render() {
             } else {
                 std::snprintf(buf, sizeof buf, "raw, %zu pulses", pulses);
                 what = buf;
-                how = "Not a protocol known here: kept as heard";
+                how = "Not a known protocol: kept as heard";
             }
             card("Caught it", what, how, "", false);
             break;
@@ -1631,21 +2321,91 @@ void VelvetUI::ir_render() {
     } else if (ir_view_ == kIrRemote) {
         head = s.open;
     } else if (ir_view_ == kIrDb) {
-        head = ir_db_path_.empty() ? "Online" : ir_pretty(ir_db_path_.back());   // the folder it is in
+        head = ir_db_path_.empty() ? (s.db_local ? "On this device" : "Online") : ir_pretty(ir_db_path_.back());   // the folder it is in
+        if (ir_db_path_.size() == 1 && !ir_pack_title(s, ir_db_path_[0]).empty()) head = ir_pack_title(s, ir_db_path_[0]);
+        if (ir_maker_ >= 0 && ir_db_path_.size() >= ir_maker_depth_ && ir_maker_depth_ >= 2)   // came by company: "Sony / TVs"
+            head = ir_pretty(ir_db_path_[ir_maker_depth_ - 1]) + " / " + ir_maker_kind(s, ir_join(ir_db_path_, "/"));
+    } else if (ir_view_ == kIrMaker && ir_maker_ >= 0 && ir_maker_ < static_cast<int>(ir_makers_.size())) {
+        head = ir_pretty(ir_makers_[ir_maker_].name);
+    } else if (ir_view_ == kIrPacks) {
+        head = "Extra remotes";
+    } else if (ir_view_ == kIrFind) {
+        head = s.find_closest ? "Closest match" : "Find my remote";
     }
     lv_label_set_text(ir_head_, font_safe_text(f_.mono10, head).c_str());
 
     // the note row: a pending delete, then what just happened, then what this row is
-    const std::vector<IrRow> rows = ir_rows();
+    std::vector<IrRow> rows = ir_rows();
+    if (ir_maker_restore_ >= 0 && ir_view_ == kIrDb && ir_db_path_.empty() && !s.db_busy && s.db_path.empty()) {
+        for (size_t i = 0; i < rows.size(); ++i)   // back from a company: on its row again
+            if (rows[i].kind == kIrRowMaker && rows[i].ref == ir_maker_restore_) ir_sel_ = static_cast<int>(i);
+        ir_maker_restore_ = -1;
+        lv_obj_clean(ir_box_);
+        ir_render_rows();
+    }
     const IrRow* cur = ir_sel_ >= 0 && ir_sel_ < static_cast<int>(rows.size()) ? &rows[ir_sel_] : nullptr;
     if (ir_del_row_ >= 0 && lv_tick_elaps(ir_del_at_) < kIrFlashMs && cur && ir_del_row_ == ir_sel_) {
-        note = "DEL again deletes " + cur->left;
+        note = cur->kind == kIrRowOffline ? "DEL again removes the offline remotes" : cur->kind == kIrRowPack ? "DEL again removes " + cur->left : "DEL again deletes " + cur->left;
     } else if (s.sending) {
         note = "Sending...";
     } else if (flash) {
         note = ir_flash_;
+    } else if (ir_view_ == kIrList && cur && cur->kind == kIrRowFind) {
+        note = "Press a button: it says which remote";
+    } else if (ir_view_ == kIrList && cur && cur->kind == kIrRowOnline) {
+        if (s.db_local) std::snprintf(buf, sizeof buf, "%d remotes, by company or kind", s.db_count);
+        note = s.db_local ? buf : "Online: by company or kind of device";
+    } else if (ir_view_ == kIrList && cur && cur->kind == kIrRowOffline) {
+        if (s.db_job != IrDbJob::None) std::snprintf(buf, sizeof buf, "Downloading: OK shows how far it is");
+        else if (s.db_local) std::snprintf(buf, sizeof buf, "On this device, %d remotes", s.db_count);
+        else std::snprintf(buf, sizeof buf, "For offline use: one %d MB download", kIrDbDownloadMb);
+        note = buf;
+    } else if (ir_view_ == kIrList && cur && (cur->kind == kIrRowFireOff || cur->kind == kIrRowFireOn)) {
+        note = cur->kind == kIrRowFireOff ? "Every off and power code, each once" : "Every on and power code, each once";
+    } else if (ir_view_ == kIrList && cur && cur->kind == kIrRowPacks) {
+        note = s.pack_job != IrPackJob::None ? "Installing: OK shows how far it is" : "Packs of more remotes, by model";
     } else if (ir_view_ == kIrList) {
         note = s.scanned ? s.devices : "Looking for infrared...";
+    } else if (ir_view_ == kIrPacks && cur) {
+        const IrPack& k = s.packs[cur->ref];
+        if (!k.have.empty() && !k.version.empty() && k.version != k.have) std::snprintf(buf, sizeof buf, "A newer one is out: OK updates (%s)", ir_mb(k.download).c_str());
+        else if (!k.have.empty()) std::snprintf(buf, sizeof buf, "On this device: %d remotes, %.0f MB", k.remotes, static_cast<double>(k.disk) / 1e6);
+        else std::snprintf(buf, sizeof buf, "%.10s, %.8s: %d remotes, %.0f MB", k.source.c_str(), k.licence.c_str(), k.remotes, static_cast<double>(k.disk) / 1e6);
+        note = buf;
+    } else if (ir_view_ == kIrFind && cur && !s.find_pressed.empty()) {
+        const int n = static_cast<int>(s.find_pressed.size());
+        if (cur->kind == kIrRowKeep) {
+            std::snprintf(buf, sizeof buf, "Saves the last press as a new remote");
+        } else if (s.find_closest && cur->kind == kIrRowFindMore) {
+            // why these are only likenesses, in plain words; from the second press on, how many still fit
+            if (s.find_faded) std::snprintf(buf, sizeof buf, "Heard only its start: by likeness");   // (the pulses faded: a long frame, see ir.h)
+            else if (n == 1) std::snprintf(buf, sizeof buf, "%s", s.find_bits >= 64 ? "Sends its whole state: by likeness" : "No known code: matched by likeness");
+            else if (s.find_all == 0) std::snprintf(buf, sizeof buf, "%d presses: none is like all. Closest", n);
+            else std::snprintf(buf, sizeof buf, "%d presses: %d remote%s like %s", n, s.find_all, s.find_all == 1 ? " is" : "s are", n == 2 ? "both" : "all");
+        } else if (s.find_closest) {
+            const IrMatch& m = s.find[cur->ref];
+            const std::string pack = ir_pack_title(s, m.path), inner = ir_inner_path(m.path);
+            // a pack's remote: "SmartIR / Hitachi"; one of the main database: "ACs / Hitachi"
+            const std::string brand = ir_pretty(inner.substr(inner.find('/') == std::string::npos ? 0 : inner.find('/') + 1, inner.rfind('/') == inner.find('/') ? 0 : inner.rfind('/') - inner.find('/') - 1));
+            const std::string where = pack.empty() ? ir_where(inner, 16) : (pack + " / " + brand).substr(0, 18);
+            if (n == 1) std::snprintf(buf, sizeof buf, "%s: like its %.20s", where.c_str(), m.button.c_str());
+            else std::snprintf(buf, sizeof buf, "%s: like %d of %d presses", where.c_str(), m.matched, n);
+        } else if (cur->kind == kIrRowFindMore) {
+            const std::string code = ir_describe(s.find_pressed.back());
+            if (s.find_all == 0) std::snprintf(buf, sizeof buf, "No remote has all %d. Closest first", n);
+            else if (n == 1) std::snprintf(buf, sizeof buf, "%s: %d remote%s", code.c_str(), s.find_all, s.find_all == 1 ? " matches" : "s match");
+            else if (n == 2) std::snprintf(buf, sizeof buf, "%s: %d match%s both buttons", code.c_str(), s.find_all, s.find_all == 1 ? "es" : "");
+            else std::snprintf(buf, sizeof buf, "%s: %d match%s all %d buttons", code.c_str(), s.find_all, s.find_all == 1 ? "es" : "", n);
+        } else {
+            const IrMatch& m = s.find[cur->ref];
+            if (n == 1) std::snprintf(buf, sizeof buf, "%.20s matches, %d buttons", m.button.c_str(), m.buttons);
+            else std::snprintf(buf, sizeof buf, "%d of %d match, %d buttons", m.matched, n, m.buttons);
+        }
+        note = buf;
+    } else if (ir_view_ == kIrRemote && ir_btn_filter_) {
+        // the filter as it is typed, and how many buttons are left
+        std::snprintf(buf, sizeof buf, "  %zu of %zu", rows.size(), s.buttons.size());
+        note = "Filter: " + ir_filter_ + "_" + buf;
     } else if (ir_view_ == kIrRemote && cur) {
         if (cur->kind == kIrRowRecordMore) {
             note = s.rx.empty() ? "No receiver found" : "Learns one more button from a remote";
@@ -1657,7 +2417,25 @@ void VelvetUI::ir_render() {
             note = s.tx.empty() ? "No transmitter found" : buf;
         }
     } else if (ir_view_ == kIrDb && s.db_error.empty()) {
-        note = ir_filter_.empty() ? (rows.empty() ? "" : "Type to filter") : "Filter: " + ir_filter_ + "_";
+        // which database this is, in one line; while a filter is typed, the filter
+        if (s.db_local) std::snprintf(buf, sizeof buf, "On this device, %d remotes", s.db_count);
+        else std::snprintf(buf, sizeof buf, "Online%s", rows.empty() ? "" : ". Type to filter");
+        if (!ir_db_path_.empty() && !ir_pack_title(s, ir_db_path_[0]).empty()) {   // inside a pack: whose remotes these are
+            const std::string title = ir_pack_title(s, ir_db_path_[0]);
+            for (const IrPack& k : s.packs)
+                if (k.title == title) std::snprintf(buf, sizeof buf, "%.12s pack (%.8s), %d remotes", k.title.c_str(), k.licence.c_str(), k.remotes);
+        } else if (cur && cur->kind == kIrRowEntry && !s.db[cur->ref].title.empty()) {
+            std::snprintf(buf, sizeof buf, "An extra pack on this device");
+        } else if (ir_db_path_.empty()) {
+            std::snprintf(buf, sizeof buf, "Type a company or a kind of device");
+        }
+        note = ir_filter_.empty() ? buf : "Search: " + ir_filter_ + "_";
+    } else if (ir_view_ == kIrMaker && ir_maker_ >= 0 && ir_maker_ < static_cast<int>(ir_makers_.size())) {
+        const IrMaker& m = ir_makers_[ir_maker_];
+        int all = 0;
+        for (int n : m.remotes) all += n;
+        std::snprintf(buf, sizeof buf, "%zu kinds of device, %d remotes", m.folders.size(), all);
+        note = buf;
     }
     lv_label_set_text(ir_note_, font_safe_text(f_.mono10, note).c_str());
 }
@@ -1666,10 +2444,13 @@ void VelvetUI::ir_render() {
 void VelvetUI::ir_render_rows() {
     const IrState& s = ir_state_;
     const std::vector<IrRow> rows = ir_rows();
-    ir_set_hints(ir_view_ == kIrList ? 0 : ir_view_ == kIrRemote ? 1 : 8);
-    if (rows.empty()) {   // only the database can be empty: busy, an error, or nothing matches
+    const bool pack_here = ir_view_ == kIrPacks && ir_sel_ >= 0 && ir_sel_ < static_cast<int>(s.packs.size()) && !s.packs[ir_sel_].have.empty();
+    ir_set_hints(ir_view_ == kIrList ? 0 : ir_view_ == kIrPacks ? (pack_here ? 18 : 15) : ir_view_ == kIrRemote ? (ir_btn_filter_ ? 17 : s.buttons.size() > kIrManyButtons ? 16 : 1) : ir_view_ == kIrFind ? 9 : 8);
+    if (rows.empty()) {   // the database and the list of packs can be empty: busy, an error, or nothing matches
         std::string msg;
-        if (s.db_busy || s.db_path != ir_join(ir_db_path_, "/")) msg = "Asking GitHub...";
+        if (ir_view_ == kIrPacks) msg = s.packs_busy ? "Asking GitHub for the list of packs..." : !s.packs_error.empty() ? "No list of packs: " + s.packs_error + ".\nTAB tries again." : "No packs are listed.";
+        else if (ir_view_ == kIrRemote) msg = "No button is called \"" + ir_filter_ + "\"";
+        else if (s.db_busy || s.db_path != ir_join(ir_db_path_, "/")) msg = s.db_local || (!ir_db_path_.empty() && ir_db_path_[0][0] == '@') ? "Reading..." : "Asking GitHub...";
         else if (!s.db_error.empty()) msg = s.db_error;
         else msg = "Nothing here is called \"" + ir_filter_ + "\"";
         lv_obj_t* l = label(ir_box_, msg.c_str(), f_.mono10, kWhite, 12, 30);
@@ -1688,11 +2469,18 @@ void VelvetUI::ir_render_rows() {
         const int32_t y = 2 + i * 20;
         if (sel) pill(ir_box_, 4, y, 312, 18, kWhite);
         const uint32_t fg = sel ? kInk : kWhite, dim = sel ? kInk : kGrey;
+        int32_t edge = 316 - 8;   // where the right-hand texts end
+        if (!r.tag.empty()) {     // how alike a candidate is: the last word of its row
+            lv_obj_t* t_l = label(ir_box_, r.tag.c_str(), f_.mono10, fg, 0, y + 3);
+            edge -= text_width(t_l);
+            lv_obj_set_x(t_l, edge);
+            edge -= 8;
+        }
         lv_obj_t* r_l = label(ir_box_, font_safe_text(f_.mono10, r.right).c_str(), f_.mono10, dim, 0, y + 3);
         const int32_t rw = text_width(r_l);
-        lv_obj_set_x(r_l, 316 - 8 - rw);
+        lv_obj_set_x(r_l, edge - rw);
         lv_obj_t* l_l = label(ir_box_, font_safe_text(f_.mono10, r.left).c_str(), f_.mono10, fg, 12, y + 3);
-        ir_one_line(l_l, f_.mono10, 316 - 8 - rw - 8 - 12);
+        ir_one_line(l_l, f_.mono10, edge - rw - 8 - 12);
     }
     if (n > kIrVisible) {   // a thin scroll mark at the right edge
         const int32_t track = kIrVisible * 20, th = std::max<int32_t>(8, track * kIrVisible / n);
@@ -1705,6 +2493,17 @@ void VelvetUI::ir_render_rows() {
 void VelvetUI::ir_leave_recording() {
     ir_->record_cancel();
     ir_state_ = ir_->state();
+    if (ir_finding_) {   // find my remote: back to what was found so far, or out of it
+        if (!ir_state_.find_pressed.empty() && ir_view_ == kIrRecWait) {
+            ir_view_ = kIrFind;
+        } else {
+            ir_finding_ = false;
+            ir_view_ = kIrList;
+            ir_sel_ = static_cast<int>(ir_state_.remotes.size()) + 1;   // "Find my remote"
+            ir_top_ = 0;
+        }
+        return;
+    }
     if (!ir_new_remote_ && !ir_state_.open.empty()) {
         ir_view_ = kIrRemote;
     } else {
@@ -1734,7 +2533,11 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
         ir_info_.clear();
         if (key == LV_KEY_ESC) {
             if (ir_view_ == kIrNameButton) ir_leave_recording();
-            else ir_view_ = kIrList;
+            else {
+                if (ir_keep_caught_) ir_->record_cancel();   // the button that could not be looked up: dropped
+                ir_keep_caught_ = false;
+                ir_view_ = kIrList;
+            }
         } else if (key == LV_KEY_BACKSPACE || key == LV_KEY_DEL) {
             if (!ir_text_.empty()) ir_text_.pop_back();
             sound_->play(Sfx::Key);
@@ -1742,7 +2545,14 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
             const std::string name = ir_safe_name(ir_text_);
             if (name.empty()) ir_info_ = "Letters and digits, please";
             else if (ir_->exists(name)) ir_info_ = "There is one called that already";
-            else {
+            else if (ir_keep_caught_) {   // the button is there already: on to naming it
+                ir_keep_caught_ = false;
+                ir_target_ = name;
+                ir_new_remote_ = true;
+                ir_keep_raw_ = false;
+                ir_view_ = kIrRecCaught;
+                sound_->play(Sfx::Open);
+            } else {
                 ir_target_ = name;
                 ir_new_remote_ = true;
                 ir_->open("");
@@ -1774,6 +2584,45 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
     } else if (ir_view_ == kIrRecWait) {
         if (back) ir_leave_recording();
         else if (is_enter(key) && (ir_state_.rec == IrRec::Nothing || ir_state_.rec == IrRec::Failed)) ir_->record_start();
+    } else if (ir_view_ == kIrFindMsg) {
+        if (back) {
+            ir_leave_recording();
+        } else if (is_enter(key) && ir_find_msg_ != kIrMsgMissing) {   // keep what was heard, the normal way
+            ir_finding_ = false;
+            ir_keep_caught_ = true;
+            ir_text_.clear();
+            ir_info_.clear();
+            ir_view_ = kIrNameRemote;
+            sound_->play(Sfx::Open);
+        }
+    } else if (ir_view_ == kIrFire) {
+        if (back) ir_->fire_cancel();   // the card closes when it has stopped
+    } else if (ir_view_ == kIrPackJob) {
+        const bool running = ir_state_.pack_job != IrPackJob::None;
+        if (back && running) ir_->pack_cancel();   // the card closes when it has stopped
+        else if (back) ir_view_ = kIrPacks;
+    } else if (ir_view_ == kIrRemote && ir_btn_filter_ && !(key == LV_KEY_UP || key == LV_KEY_DOWN || key == ';' || key == '.' || key == LV_KEY_LEFT || key == LV_KEY_RIGHT ||
+                                                             key == ',' || key == '/' || key == LV_KEY_ENTER)) {
+        // a remote's buttons narrowed down by typing: letters, digits and spaces are the filter
+        if (key == LV_KEY_ESC || key == LV_KEY_NEXT) {
+            ir_btn_filter_ = false;
+            ir_filter_.clear();
+            ir_sel_ = ir_top_ = 0;
+        } else if (key == LV_KEY_BACKSPACE || key == LV_KEY_DEL) {
+            if (ir_filter_.empty()) ir_btn_filter_ = false;
+            else ir_filter_.pop_back();
+            ir_sel_ = ir_top_ = 0;
+        } else if (key < 127 && ir_filter_.size() < kIrFilterMax && (std::isalnum(static_cast<int>(key)) || key == ' ' || key == '-' || key == '_')) {
+            if (!((key == ' ' || key == '_') && (ir_filter_.empty() || ir_filter_.back() == ' '))) ir_filter_ += key == '_' ? ' ' : static_cast<char>(std::tolower(static_cast<int>(key)));
+            ir_sel_ = ir_top_ = 0;
+            ir_flash_.clear();   // the note row shows the filter again
+            sound_->play(Sfx::Key);
+        }
+    } else if (ir_view_ == kIrOffline) {
+        const bool running = ir_state_.db_job != IrDbJob::None;
+        if (back && running) ir_->db_download_cancel();   // the card closes when it has stopped
+        else if (back) ir_view_ = kIrList;
+        else if (is_enter(key) && !running) { ir_->db_download(); sound_->play(Sfx::Open); }
     } else if (ir_view_ == kIrRecCaught) {
         if (back) ir_leave_recording();
         else if (key == LV_KEY_NEXT && ir_state_.caught_decoded) { ir_keep_raw_ = !ir_keep_raw_; sound_->play(Sfx::Move); }
@@ -1783,18 +2632,77 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
         const int n = static_cast<int>(rows.size());
         ir_sel_ = std::max(0, std::min(std::max(0, n - 1), ir_sel_));
         const IrRow* r = n ? &rows[ir_sel_] : nullptr;
-        const bool db = ir_view_ == kIrDb;
-        // in the database letters are the filter, so only the arrow keys move there
-        const bool up = db ? key == LV_KEY_UP || key == ';' : is_row_up(key);
-        const bool down = db ? key == LV_KEY_DOWN || key == '.' : is_row_down(key);
-        if (db && (key == LV_KEY_BACKSPACE || key == LV_KEY_DEL) && !ir_filter_.empty()) {
+        const bool db = ir_view_ == kIrDb, typed = db || (ir_view_ == kIrRemote && ir_btn_filter_);
+        // in the database (and a remote that is being narrowed down) letters are the filter, so only the arrow keys move there
+        const bool up = typed ? key == LV_KEY_UP || key == ';' : is_row_up(key);
+        const bool down = typed ? key == LV_KEY_DOWN || key == '.' : is_row_down(key);
+        // left and right: a screenful at a time (a remote of an air conditioner has hundreds of buttons)
+        const bool page_up = (key == LV_KEY_LEFT || key == ',') && n > kIrVisible, page_down = (key == LV_KEY_RIGHT || key == '/') && n > kIrVisible;
+        // a company's folder of one kind: opened as if it had been walked to (kind, company)
+        auto open_maker_folder = [this](const std::string& folder) {
+            ir_db_path_.clear();
+            for (size_t from = 0; from <= folder.size();) {
+                const size_t sl = std::min(folder.find('/', from), folder.size());
+                ir_db_path_.push_back(folder.substr(from, sl - from));
+                from = sl + 1;
+            }
+            ir_db_sel_.assign(ir_db_path_.size(), 0);
+            ir_maker_depth_ = ir_db_path_.size();
+            ir_filter_.clear();
+            ir_view_ = kIrDb;
+            ir_sel_ = ir_top_ = 0;
+            ir_->db_list(folder);
+        };
+        // back from a company to the first folder, what was typed as it was
+        auto leave_maker = [this] {
+            ir_view_ = kIrDb;
+            ir_db_path_.clear();
+            ir_db_sel_.clear();
+            ir_filter_ = ir_maker_filter_;
+            ir_maker_restore_ = ir_maker_;
+            ir_maker_ = -1;
+            ir_top_ = 0;
+            ir_->db_list("");
+        };
+        if (ir_view_ == kIrMaker && back) {
+            leave_maker();
+        } else if (db && back && (key == LV_KEY_ESC || ir_filter_.empty()) && ir_maker_ >= 0 && ir_db_path_.size() == ir_maker_depth_) {
+            // out of the company's folder: to its kinds, or (one kind only) straight back to the search
+            if (ir_makers_[ir_maker_].folders.size() > 1) {
+                ir_view_ = kIrMaker;
+                ir_sel_ = 0;
+                for (size_t i = 0; i < ir_makers_[ir_maker_].folders.size(); ++i)
+                    if (ir_makers_[ir_maker_].folders[i] == ir_join(ir_db_path_, "/")) ir_sel_ = static_cast<int>(i);
+                ir_top_ = 0;
+                ir_db_path_.clear();
+                ir_db_sel_.clear();
+            } else {
+                leave_maker();
+            }
+        } else if (ir_view_ == kIrPacks && back) {
+            ir_view_ = kIrList;
+            ir_sel_ = static_cast<int>(ir_state_.remotes.size()) + 4;   // "Extra remotes"
+            ir_top_ = 0;
+        } else if (ir_view_ == kIrPacks && key == LV_KEY_NEXT) {
+            ir_->packs_refresh(true);
+            sound_->play(Sfx::Move);
+        } else if (ir_view_ == kIrRemote && key == LV_KEY_NEXT && !ir_btn_filter_ && ir_state_.buttons.size() > kIrManyButtons) {
+            ir_btn_filter_ = true;
+            ir_filter_.clear();
+            ir_sel_ = ir_top_ = 0;
+            sound_->play(Sfx::Move);
+        } else if (page_up || page_down) {
+            ir_sel_ = std::max(0, std::min(n - 1, ir_sel_ + (page_up ? -kIrVisible : kIrVisible)));
+            sound_->play(Sfx::Move);
+        } else if (db && (key == LV_KEY_BACKSPACE || key == LV_KEY_DEL) && !ir_filter_.empty()) {
             ir_filter_.pop_back();
             ir_sel_ = ir_top_ = 0;
         } else if (db && back) {
             ir_filter_.clear();
             if (ir_db_path_.empty()) {
+                ir_maker_ = -1;
                 ir_view_ = kIrList;
-                ir_sel_ = static_cast<int>(ir_state_.remotes.size()) + 1;   // "Find a device online"
+                ir_sel_ = static_cast<int>(ir_state_.remotes.size()) + 2;   // "Find a device online"
                 ir_top_ = 0;
             } else {
                 ir_db_path_.pop_back();
@@ -1803,11 +2711,20 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
                 ir_top_ = 0;
                 ir_->db_list(ir_join(ir_db_path_, "/"));
             }
+        } else if (ir_view_ == kIrFind && back) {
+            ir_view_ = kIrFindMsg;   // (any find screen but the wait: leaving ends the search)
+            ir_leave_recording();
+        } else if (ir_view_ == kIrFind && key == LV_KEY_NEXT) {
+            ir_->record_start();
+            ir_view_ = kIrRecWait;
+            sound_->play(Sfx::Open);
         } else if (back) {   // out of a remote: back to the list, on its row
             int at = 0;
             for (size_t i = 0; i < ir_state_.remotes.size(); ++i)
                 if (ir_state_.remotes[i].name == ir_state_.open) at = static_cast<int>(i);
             ir_->open("");
+            ir_btn_filter_ = false;
+            ir_filter_.clear();
             ir_view_ = kIrList;
             ir_sel_ = at;
             ir_top_ = 0;
@@ -1817,7 +2734,7 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
         } else if (down && n) {
             ir_sel_ = (ir_sel_ + 1) % n;
             sound_->play(Sfx::Move);
-        } else if (is_enter(key) && r) {
+        } else if ((db ? key == LV_KEY_ENTER : is_enter(key)) && r) {   // (in the database a space is typed)
             sound_->play(Sfx::Open);
             switch (r->kind) {
                 case kIrRowRemote:
@@ -1843,13 +2760,100 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
                         ir_view_ = kIrRecWait;
                     }
                     break;
+                case kIrRowFind:
+                    ir_->open("");
+                    ir_->find_start();
+                    ir_state_ = ir_->state();
+                    if (!ir_state_.find_error.empty()) {
+                        ir_view_ = kIrFindMsg;
+                        ir_find_msg_ = kIrMsgMissing;
+                        ir_finding_ = true;
+                    } else if (ir_state_.rx.empty()) {
+                        ir_flash(ir_state_.scanned ? "No receiver found" : "Looking for infrared...");
+                    } else {
+                        ir_finding_ = true;
+                        ir_->record_start();
+                        ir_view_ = kIrRecWait;
+                    }
+                    break;
+                case kIrRowFindMore:
+                    ir_->record_start();
+                    ir_view_ = kIrRecWait;
+                    break;
+                case kIrRowCandidate:
+                    if (!ir_state_.db_busy) {   // saved and opened like a file of the database browser
+                        ir_flash("Fetching " + r->left + "...");
+                        ir_->db_fetch(ir_state_.find[r->ref].path);
+                    }
+                    break;
+                case kIrRowKeep:   // what was heard, kept the normal way: on to naming the new remote
+                    ir_finding_ = false;
+                    ir_keep_caught_ = true;
+                    ir_text_.clear();
+                    ir_info_.clear();
+                    ir_view_ = kIrNameRemote;
+                    break;
+                case kIrRowOffline:
+                    ir_view_ = kIrOffline;
+                    break;
+                case kIrRowFireOff:
+                case kIrRowFireOn:
+                    if (ir_state_.tx.empty()) {
+                        ir_flash(ir_state_.scanned ? "No transmitter found" : "Looking for infrared...");
+                    } else {
+                        ir_fire_off_ = r->kind == kIrRowFireOff;
+                        ir_->fire(ir_fire_off_ ? IrFire::Off : IrFire::On);
+                        ir_state_ = ir_->state();
+                        ir_fire_ran_ = ir_state_.fire != IrFire::None;
+                        ir_fire_at_ = lv_tick_get();
+                        if (ir_fire_ran_) ir_view_ = kIrFire;   // (else the note says why not)
+                    }
+                    break;
+                case kIrRowPacks:
+                    ir_view_ = ir_state_.pack_job != IrPackJob::None ? kIrPackJob : kIrPacks;
+                    ir_sel_ = ir_top_ = 0;
+                    ir_->packs_refresh(false);
+                    break;
+                case kIrRowPack: {
+                    const IrPack& k = ir_state_.packs[r->ref];
+                    if (ir_state_.pack_job != IrPackJob::None) {
+                        ir_view_ = kIrPackJob;   // one at a time: how far that one is
+                    } else if (ir_state_.db_job != IrDbJob::None) {
+                        ir_flash("The main database is downloading: after that");
+                    } else if (k.version.empty()) {
+                        ir_flash("Can't ask for a newer one just now");
+                    } else if (k.have == k.version) {
+                        ir_flash(k.title + " is the newest there is");
+                    } else {
+                        ir_->pack_install(k.id);
+                        ir_view_ = kIrPackJob;
+                    }
+                    break;
+                }
                 case kIrRowOnline:
                     ir_view_ = kIrDb;
                     ir_db_path_.clear();
                     ir_db_sel_.clear();
                     ir_filter_.clear();
+                    ir_makers_ = ir_->db_makers();
+                    ir_maker_ = ir_maker_restore_ = -1;
                     ir_sel_ = ir_top_ = 0;
                     ir_->db_list("");
+                    break;
+                case kIrRowMaker: {
+                    const IrMaker& m = ir_makers_[r->ref];
+                    ir_maker_ = r->ref;
+                    ir_maker_filter_ = ir_filter_;
+                    if (m.folders.size() == 1) {   // one kind of device: its remotes at once
+                        open_maker_folder(m.folders[0]);
+                    } else {
+                        ir_view_ = kIrMaker;
+                        ir_sel_ = ir_top_ = 0;
+                    }
+                    break;
+                }
+                case kIrRowMakerKind:
+                    open_maker_folder(ir_makers_[ir_maker_].folders[r->ref]);
                     break;
                 case kIrRowEntry: {
                     const IrDbEntry& e = ir_state_.db[r->ref];
@@ -1867,11 +2871,16 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
                 }
                 default: break;
             }
-        } else if (key == LV_KEY_DEL && !rep_firing_ && r && (r->kind == kIrRowRemote || r->kind == kIrRowButton)) {
+        } else if (key == LV_KEY_DEL && !rep_firing_ && r &&
+                   (r->kind == kIrRowRemote || r->kind == kIrRowButton ||
+                    (r->kind == kIrRowPack && !ir_state_.packs[r->ref].have.empty() && ir_state_.pack_job == IrPackJob::None) ||
+                    (r->kind == kIrRowOffline && ir_state_.db_local && ir_state_.db_job == IrDbJob::None))) {
             // asked once; a second DEL on the same row within three seconds does it
             // (a held key's repeats do not count)
             if (ir_del_row_ == ir_sel_ && lv_tick_elaps(ir_del_at_) < kIrFlashMs) {
                 if (r->kind == kIrRowRemote) ir_->delete_remote(ir_state_.remotes[r->ref].name);
+                else if (r->kind == kIrRowOffline) ir_->db_remove();
+                else if (r->kind == kIrRowPack) ir_->pack_remove(ir_state_.packs[r->ref].id);
                 else ir_->delete_button(r->ref);
                 ir_del_row_ = -1;
                 sound_->play(Sfx::ToggleOff);
@@ -1880,7 +2889,8 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
                 ir_del_at_ = lv_tick_get();
             }
         } else if (db && key < 127 && ir_filter_.size() < kIrFilterMax &&
-                   (std::isalnum(static_cast<int>(key)) || key == '-' || key == '_')) {
+                   (std::isalnum(static_cast<int>(key)) || key == '-' || key == '_' || key == ' ')) {
+            if ((key == ' ' || key == '_') && (ir_filter_.empty() || ir_filter_.back() == ' ')) return true;   // (no spaces in a row)
             ir_filter_ += key == '_' ? ' ' : static_cast<char>(std::tolower(static_cast<int>(key)));
             ir_sel_ = ir_top_ = 0;
             sound_->play(Sfx::Key);
@@ -1896,9 +2906,25 @@ bool VelvetUI::ir_key(uint32_t key, bool long_pressed) {
 void VelvetUI::ir_tick_cb(lv_timer_t* t) {
     auto* self = static_cast<VelvetUI*>(lv_timer_get_user_data(t));
     if (!self->ir_ || !self->ir_box_) return;
-    self->ir_state_ = self->ir_->state();
-    self->ir_sync();
+    // Nothing is fetched and nothing is drawn while nothing changes: the backend counts its
+    // changes, and of the screen only these depend on the clock: the cursor of a name being
+    // typed, a note that fades after three seconds, a delete waiting for its second DEL.
+    const uint32_t gen = self->ir_->generation();
+    auto clock = [self] {
+        const bool typing = self->ir_view_ == kIrNameRemote || self->ir_view_ == kIrNameButton;
+        const bool flash = !self->ir_flash_.empty() && lv_tick_elaps(self->ir_flash_at_) < kIrFlashMs;
+        const bool del = self->ir_del_row_ >= 0 && lv_tick_elaps(self->ir_del_at_) < kIrFlashMs;
+        const bool firing = self->ir_view_ == kIrFire;   // its times go on each second
+        return (typing ? 1u + (lv_tick_get() / 400) % 2 : 0u) | (flash ? 4u : 0u) | (del ? 8u : 0u) | (firing ? (lv_tick_get() / 1000) << 4 : 0u);
+    };
+    if (gen == self->ir_gen_seen_ && clock() == self->ir_clock_seen_) return;
+    if (gen != self->ir_gen_seen_) {
+        self->ir_state_ = self->ir_->state();
+        self->ir_gen_seen_ = self->ir_state_.gen;
+        self->ir_sync();
+    }
     self->ir_render();
+    self->ir_clock_seen_ = clock();
 }
 
 void VelvetUI::build_hdmi(lv_obj_t* p) {
@@ -1910,15 +2936,35 @@ void VelvetUI::build_hdmi(lv_obj_t* p) {
     lv_obj_set_width(hdmi_sub_, 292);
     lv_label_set_long_mode(hdmi_sub_, LV_LABEL_LONG_DOT);
     pill(p, 4, 98, 312, 17, kWhite);
-    label(p, "Optic desktop", f_.mono10, kInk, 12, 100);
+    hdmi_row_lbl_ = label(p, "Optic desktop", f_.mono10, kInk, 12, 100);
     hdmi_val_ = label(p, "", f_.mono10, kInk, 0, 100);
+    hdmi_start_row_ = pill(p, 4, 119, 312, 17, kDark);
+    hdmi_start_lbl_ = label(p, "Start", f_.mono10, kFaint, 12, 121);
+    lv_obj_add_flag(hdmi_start_row_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(hdmi_start_lbl_, LV_OBJ_FLAG_HIDDEN);
     hdmi_note_ = label(p, "", f_.mono10, kGrey, 8, 120);
     lv_obj_set_width(hdmi_note_, 304);
     lv_label_set_long_mode(hdmi_note_, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_line_space(hdmi_note_, 1, 0);
-    hints_r(p, 316, 151, f_.mono10, {{"OK", "On / Off"}});
+    hdmi_bar_ = lv_bar_create(p);
+    lv_obj_set_pos(hdmi_bar_, 8, 146);
+    lv_obj_set_size(hdmi_bar_, 304, 3);
+    lv_obj_set_style_bg_color(hdmi_bar_, lv_color_hex(0x333333), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(hdmi_bar_, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(hdmi_bar_, lv_color_hex(0xFFFFFF), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(hdmi_bar_, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(hdmi_bar_, 2, LV_PART_INDICATOR);
+    lv_bar_set_range(hdmi_bar_, 0, 100);
+    lv_obj_add_flag(hdmi_bar_, LV_OBJ_FLAG_HIDDEN);
+    hdmi_hint_ = nullptr;
+    hdmi_hint_text_.clear();
     hdmi_busy_ = 0;
     hdmi_ = device_->hdmi();
+    // Not installed here: ask what there is to download (once; an install already running is kept)
+    if (!hdmi_.supported && device_->can_install_de()) {
+        const DeInstall d = de_state();
+        if (d.phase == DeInstall::Idle || d.phase == DeInstall::Failed || d.phase == DeInstall::Done) de_check();
+    }
     hdmi_render();
     hdmi_timer_ = lv_timer_create(hdmi_tick_cb, 1000, this);
 }
@@ -1929,7 +2975,55 @@ void VelvetUI::hdmi_render() {
     char sub[96];
     const char* big;
     const char* note;
-    if (!h.supported) {
+    std::string note_s;
+    const char* val = nullptr;      // the row's value; nullptr = On / Off
+    const char* hint = "On / Off";
+    int bar = -1;                   // 0..100 shows the progress bar
+    bool install_view = false;
+    if (!h.supported && device_->can_install_de()) {
+        install_view = true;
+        const DeInstall d = de_state();
+        hint = "Install";
+        const std::string sz = d.size > 0 ? human_size(d.size) : std::string();
+        val = sz.empty() ? "" : nullptr;
+        static std::string val_s;
+        val_s = sz;
+        val = val_s.c_str();
+        big = "Optic DE";
+        switch (d.phase) {
+            case DeInstall::Idle:
+            case DeInstall::Checking:
+            case DeInstall::Ready:
+                std::snprintf(sub, sizeof sub, "Not installed   OK installs everything");
+                break;
+            case DeInstall::Downloading: {
+                const int p = d.size > 0 ? static_cast<int>(d.got * 100 / d.size) : 0;
+                std::snprintf(sub, sizeof sub, "Downloading  %s of %s", human_size(d.got).c_str(), sz.c_str());
+                bar = p * 3 / 10;   // 0-30: the package; 30-100: apt (X11 parts and setup)
+                hint = nullptr;
+                break;
+            }
+            case DeInstall::Verifying:
+                std::snprintf(sub, sizeof sub, "Checking the download");
+                bar = 30;
+                hint = nullptr;
+                break;
+            case DeInstall::Installing:
+                std::snprintf(sub, sizeof sub, "Installing  %s", d.step.empty() ? "" : d.step.c_str());
+                bar = 30 + (d.pct < 0 ? 0 : d.pct) * 7 / 10;
+                hint = nullptr;
+                break;
+            case DeInstall::Done:
+                std::snprintf(sub, sizeof sub, "Installed");
+                bar = 100;
+                break;
+            case DeInstall::Failed:
+                std::snprintf(sub, sizeof sub, "%s", d.error.c_str());
+                hint = "Retry";
+                break;
+        }
+        note = "";
+    } else if (!h.supported) {
         big = "Not here";
         std::snprintf(sub, sizeof sub, "The Optic desktop isn't installed");
         note = "Needs the optic-de package.";
@@ -1937,6 +3031,10 @@ void VelvetUI::hdmi_render() {
         big = hdmi_want_ ? "Starting" : "Stopping";
         std::snprintf(sub, sizeof sub, "%s", hdmi_want_ ? "The desktop is coming up on HDMI" : "Closing the desktop");
         note = "";
+    } else if (h.running && !h.connected) {
+        big = "No screen";
+        std::snprintf(sub, sizeof sub, "The desktop runs, but no screen answers");
+        note = "Check the cable and the screen's input. OK stops the desktop.";
     } else if (h.running) {
         big = "On";
         if (!h.mode.empty() && !h.hz.empty()) std::snprintf(sub, sizeof sub, "%s   %s Hz", h.mode.c_str(), h.hz.c_str());
@@ -1956,11 +3054,40 @@ void VelvetUI::hdmi_render() {
     lv_label_set_text(hdmi_sub_, sub);
     lv_label_set_text(hdmi_note_, note);
     const bool on = hdmi_busy_ > 0 ? hdmi_want_ : h.running;
-    lv_label_set_text(hdmi_val_, on ? "< On >" : "< Off >");
+    lv_label_set_text(hdmi_row_lbl_, install_view ? "Install" : "Optic desktop");
+    for (lv_obj_t* o : {hdmi_start_row_, hdmi_start_lbl_}) {
+        if (install_view) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (install_view) lv_obj_add_flag(hdmi_note_, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(hdmi_note_, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(hdmi_val_, val ? val : on ? "< On >" : "< Off >");
     lv_obj_set_x(hdmi_val_, 316 - 8 - text_width(hdmi_val_));
+    if (bar >= 0) {
+        lv_bar_set_value(hdmi_bar_, bar, LV_ANIM_OFF);
+        lv_obj_remove_flag(hdmi_bar_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(hdmi_bar_, LV_OBJ_FLAG_HIDDEN);
+    }
+    const std::string hint_s = hint ? hint : "";
+    if (hdmi_hint_text_ != hint_s || !hdmi_hint_) {
+        if (hdmi_hint_) lv_obj_delete(hdmi_hint_);
+        hdmi_hint_ = hint ? hints_r(page_, 316, 151, f_.mono10, {{"OK", hint}}) : lv_obj_create(page_);
+        if (!hint) lv_obj_add_flag(hdmi_hint_, LV_OBJ_FLAG_HIDDEN);
+        hdmi_hint_text_ = hint_s;
+    }
 }
 
 void VelvetUI::hdmi_toggle() {
+    if (!hdmi_.supported && device_->can_install_de()) {
+        const DeInstall d = de_state();
+        if (d.phase == DeInstall::Downloading || d.phase == DeInstall::Verifying || d.phase == DeInstall::Installing)
+            return;   // already going
+        de_install();
+        sound_->play(Sfx::ToggleOn);
+        hdmi_render();
+        return;
+    }
     if (!hdmi_.supported || hdmi_busy_ > 0) return;
     hdmi_want_ = !hdmi_.running;
     device_->set_hdmi(hdmi_want_);
@@ -1974,7 +3101,8 @@ void VelvetUI::hdmi_tick_cb(lv_timer_t* t) {
     auto* self = static_cast<VelvetUI*>(lv_timer_get_user_data(t));
     // every second while a start / stop is awaited, else every other second
     static int beat = 0;
-    if (self->hdmi_busy_ == 0 && (++beat & 1)) return;
+    const bool de_working = !self->hdmi_.supported && self->device_->can_install_de();
+    if (self->hdmi_busy_ == 0 && !de_working && (++beat & 1)) return;
     self->hdmi_ = self->device_->hdmi();
     if (self->hdmi_busy_ > 0) {
         // a start is done once the display answers with its mode; a stop once it is gone
@@ -6180,10 +7308,25 @@ void VelvetUI::osd_volume(int v) {
 void VelvetUI::media_key(uint32_t key) {
     if (!music_) { osd_show("Nothing is playing", -1); return; }
     const Music::Status st = mus_status();
-    if (!st.playing) { osd_show("Nothing is playing", -1); return; }
-    if (key == kKeyMediaPlay) {
-        music_->toggle_pause();
-        osd_show(st.paused ? "Playing" : "Paused", -1);
+    const bool play_key = key == kKeyMediaPlay || key == kKeyMediaResume || key == kKeyMediaPause;
+    if (!st.playing) {
+        // nothing loaded: play starts the highlighted song (pause has nothing to do)
+        if (key != kKeyMediaPause && mus_sel_ >= 0 && mus_sel_ < static_cast<int>(mus_results_.size())) {
+            const Track& t = mus_results_[mus_sel_];
+            mus_playing_id_ = t.id;
+            music_->play(t);
+            osd_show(font_safe_text(f_.mono10, t.title).substr(0, 20), -1);
+            if (page_kind_ == Page::Music && !mus_vid_) music_render();
+        } else {
+            osd_show("Nothing is playing", -1);
+        }
+        return;
+    }
+    if (play_key) {
+        // always the playing song, whatever is highlighted
+        const bool want_pause = key == kKeyMediaPause || (key == kKeyMediaPlay && !st.paused);
+        if (want_pause != st.paused) music_->toggle_pause();
+        osd_show(want_pause ? "Paused" : "Playing", -1);
     } else {
         int idx = -1;
         for (size_t i = 0; i < mus_results_.size(); ++i) if (mus_results_[i].id == mus_playing_id_) idx = static_cast<int>(i);
@@ -6247,7 +7390,8 @@ bool VelvetUI::handle_key(uint32_t key, bool long_pressed) {
         }
         return true;
     }
-    if (key == kKeyMediaPlay || key == kKeyMediaPrev || key == kKeyMediaNext) {   // fn+Q / W / E, on every page
+    if (key == kKeyMediaPlay || key == kKeyMediaPrev || key == kKeyMediaNext || key == kKeyMediaResume ||
+        key == kKeyMediaPause) {   // fn+Q / W / E and media buttons, on every page
         if (!long_pressed) media_key(key);
         return true;
     }
@@ -6273,6 +7417,8 @@ bool VelvetUI::handle_key(uint32_t key, bool long_pressed) {
     if (page_kind_ == Page::Net && !transitioning_ && net_key(key, long_pressed)) return true;
     // The Remote page too: names are typed, ESC goes back one screen, DEL deletes.
     if (page_kind_ == Page::Remote && !transitioning_ && ir_key(key, long_pressed)) return true;
+    // The Analyser too: ESC goes back one view, and stops the listening from the list.
+    if (page_kind_ == Page::Analyser && !transitioning_ && an_key(key, long_pressed)) return true;
 
     if (key == LV_KEY_ESC && long_pressed) {
         hold_end();
@@ -7207,8 +8353,29 @@ const ShotStep kScript[] = {
     {LV_KEY_ENTER, 300, nullptr, "Power"},
     {LV_KEY_ENTER, 500, "73d-remote-15-new-remote", nullptr},
     {LV_KEY_ESC, 400, nullptr, nullptr},
+    {LV_KEY_UP, 200, nullptr, nullptr},                           // (from the first row up: the last rows)
+    {LV_KEY_UP, 200, "73d-remote-15b-everything-off-row", nullptr},
+    {LV_KEY_ENTER, 1200, "73d-remote-15c-everything-off", nullptr},   // every off and power code, once each
+    {LV_KEY_ESC, 400, "73d-remote-15d-everything-stopped", nullptr},  // stopped: back on its row
+    {LV_KEY_UP, 200, nullptr, nullptr},
+    {LV_KEY_UP, 200, nullptr, nullptr},
     {LV_KEY_UP, 200, nullptr, nullptr},
     {LV_KEY_ENTER, 500, "73d-remote-16-online-kinds", nullptr},   // "Find a device online"
+    // by company: typed on the first folder, the companies come up beside the kinds
+    {0, 400, "73d-remote-16b-search-so", "so"},                  // SoundBars (a kind), Sony (a company)
+    {LV_KEY_DOWN, 200, nullptr, nullptr},
+    {LV_KEY_ENTER, 500, "73d-remote-16c-company-one-kind", nullptr},   // Sony: TVs only, so straight in
+    {LV_KEY_ESC, 400, "73d-remote-16d-back-to-search", nullptr},       // back on Sony, "so" still typed
+    {LV_KEY_BACKSPACE, 200, nullptr, nullptr},
+    {LV_KEY_BACKSPACE, 200, nullptr, nullptr},
+    {0, 400, nullptr, "lg"},
+    {LV_KEY_ENTER, 500, "73d-remote-16e-company-kinds", nullptr},      // LG: its kinds of device
+    {LV_KEY_DOWN, 200, nullptr, nullptr},
+    {LV_KEY_ENTER, 500, "73d-remote-16f-company-folder", nullptr},     // LG's projectors
+    {LV_KEY_ESC, 400, "73d-remote-16g-back-to-kinds", nullptr},
+    {LV_KEY_ESC, 400, nullptr, nullptr},
+    {LV_KEY_BACKSPACE, 200, nullptr, nullptr},
+    {LV_KEY_BACKSPACE, 200, "73d-remote-16h-kinds-again", nullptr},
     {LV_KEY_UP, 200, nullptr, nullptr},
     {LV_KEY_ENTER, 500, "73d-remote-17-online-brands", nullptr},  // TVs
     {0, 400, "73d-remote-18-online-filter", "so"},               // typing filters the brands
@@ -7218,6 +8385,119 @@ const ShotStep kScript[] = {
     {LV_KEY_ESC, 400, nullptr, nullptr},
     {LV_KEY_DEL, 400, "73d-remote-21-delete-remote-ask", nullptr},
     {LV_KEY_DOWN, 300, nullptr, nullptr},
+    // find my remote (the demo's remote: an LG one, then an air conditioner that is only timings, then an unknown one)
+    {LV_KEY_DOWN, 300, "73d-remote-22-find-row", nullptr},
+    {LV_KEY_ENTER, 400, "73d-remote-23-find-listening", nullptr},
+    {0, 1900, "73d-remote-24-find-matches", nullptr},             // Power: six remotes
+    {LV_KEY_DOWN, 300, "73d-remote-25-find-candidate", nullptr},
+    {LV_KEY_UP, 200, nullptr, nullptr},
+    {LV_KEY_ENTER, 400, "73d-remote-26-find-another", nullptr},   // "Press another button"
+    {0, 1900, "73d-remote-27-find-narrowed", nullptr},            // Home: two have both
+    {LV_KEY_NEXT, 2200, "73d-remote-28-find-closest", nullptr},   // TAB: a third button, one no remote has
+    {LV_KEY_DOWN, 200, nullptr, nullptr},
+    {LV_KEY_ENTER, 600, "73d-remote-29-find-saved", nullptr},     // OK on the best: saved and opened
+    {LV_KEY_ESC, 400, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_ENTER, 2200, "73d-remote-30-find-closest", nullptr},  // an air conditioner (only timings): the closest matches
+    {LV_KEY_DOWN, 300, "73d-remote-30b-find-closest-candidate", nullptr},
+    {LV_KEY_NEXT, 2200, "73d-remote-30c-find-closest-narrowed", nullptr},   // TAB: another press of it
+    {LV_KEY_DOWN, 300, "73d-remote-30d-find-closest-best", nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 300, "73d-remote-30e-find-closest-keep", nullptr},          // the last row: keep what was heard instead
+    {LV_KEY_ENTER, 300, nullptr, "Bedroom AC 2"},                 // kept the normal way: a name for the remote
+    {LV_KEY_ENTER, 400, "73d-remote-31-find-raw-kept", nullptr},
+    {LV_KEY_ESC, 400, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_ENTER, 2200, "73d-remote-32-find-none", nullptr},     // a button no remote has
+    {LV_KEY_ESC, 400, nullptr, nullptr},
+    // the whole database for offline use
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 300, "73d-remote-33-offline-row", nullptr},
+    {LV_KEY_ENTER, 400, "73d-remote-34-offline-ask", nullptr},
+    {LV_KEY_ENTER, 1200, "73d-remote-35-offline-downloading", nullptr},
+    {0, 1500, "73d-remote-36-offline-unpacking", nullptr},
+    {0, 1200, "73d-remote-37-offline-done", nullptr},
+    {LV_KEY_UP, 200, nullptr, nullptr},
+    {LV_KEY_ENTER, 500, "73d-remote-38-browse-local", nullptr},   // "Find a device": from this device
+    {LV_KEY_ESC, 300, nullptr, nullptr},
+    {LV_KEY_DOWN, 200, nullptr, nullptr},
+    {LV_KEY_ENTER, 400, "73d-remote-39-offline-have", nullptr},
+    {LV_KEY_ESC, 3200, nullptr, nullptr},
+    {LV_KEY_DEL, 400, "73d-remote-40-offline-remove-ask", nullptr},
+    {LV_KEY_DEL, 400, "73d-remote-41-offline-removed", nullptr},
+    // extra remotes: a pack installed, browsed, a remote of it narrowed down by typing, the pack removed
+    {LV_KEY_DOWN, 3300, "73d-remote-42-packs-row", nullptr},
+    {LV_KEY_ENTER, 500, "73d-remote-43-packs-list", nullptr},
+    {LV_KEY_ENTER, 1000, "73d-remote-44-pack-downloading", nullptr},
+    {0, 1300, "73d-remote-45-pack-checking", nullptr},
+    {0, 700, "73d-remote-46-pack-unpacking", nullptr},
+    {0, 900, "73d-remote-47-pack-installed", nullptr},
+    {LV_KEY_ENTER, 400, "73d-remote-48-pack-newest", nullptr},
+    {LV_KEY_ESC, 400, "73d-remote-49-packs-row-installed", nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_ENTER, 400, nullptr, nullptr},                        // "Find a device online"
+    {LV_KEY_UP, 400, "73d-remote-50-browse-pack", nullptr},       // the last folder: the pack
+    {LV_KEY_ENTER, 400, "73d-remote-51-pack-kinds", nullptr},
+    {LV_KEY_ENTER, 400, nullptr, "hi"},                           // ACs; typing filters the makes
+    {0, 400, "73d-remote-52-pack-makes-filter", nullptr},
+    {LV_KEY_ENTER, 400, "73d-remote-53-pack-models", nullptr},    // Hitachi
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_ENTER, 600, "73d-remote-54-pack-remote", nullptr},    // saved and opened: 136 buttons
+    {LV_KEY_RIGHT, 150, nullptr, nullptr},                        // right: a screenful on
+    {LV_KEY_RIGHT, 3300, "73d-remote-55-pack-remote-paged", nullptr},
+    {LV_KEY_NEXT, 300, nullptr, "cool 24"},                       // TAB: narrow the buttons down by typing
+    {0, 400, "73d-remote-56-pack-remote-filter", nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_ENTER, 500, "73d-remote-57-pack-remote-sent", nullptr},
+    {0, 200, nullptr, "x9"},
+    {0, 300, "73d-remote-58-pack-remote-no-button", nullptr},
+    {LV_KEY_ESC, 300, nullptr, nullptr},                          // all buttons again
+    {LV_KEY_ESC, 300, nullptr, nullptr},                          // the list of remotes
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 150, nullptr, nullptr},
+    {LV_KEY_UP, 200, nullptr, nullptr},                           // (from the first row up: the last one)
+    {LV_KEY_ENTER, 400, nullptr, nullptr},                        // "Extra remotes"
+    {LV_KEY_DEL, 400, "73d-remote-59-pack-remove-ask", nullptr},
+    {LV_KEY_DEL, 400, "73d-remote-60-pack-removed", nullptr},
+    {LV_KEY_ESC, 300, nullptr, nullptr},
+    {LV_KEY_ESC, 800, nullptr, nullptr},
+    // Analyser, with the demo backend (always the demo on a PC): every view once
+    {kGoto | P(Page::Analyser), 500, "73e-analyser-01-hub", nullptr},
+    {LV_KEY_ENTER, 1200, "73e-analyser-02-start", nullptr},
+    {LV_KEY_ENTER, 400, "73e-analyser-03-starting", nullptr},
+    {0, 1500, "73e-analyser-04-list", nullptr},
+    {LV_KEY_ENTER, 500, "73e-analyser-05-details", nullptr},          // WPA2/WPA3
+    {LV_KEY_DOWN, 200, nullptr, nullptr},
+    {LV_KEY_DOWN, 500, "73e-analyser-06-details-open", nullptr},      // the open copy (a warning)
+    {LV_KEY_DOWN, 500, "73e-analyser-07-details-wps", nullptr},       // WPS on
+    {LV_KEY_ESC, 500, "73e-analyser-08-list-warned", nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 150, nullptr, nullptr},
+    {LV_KEY_DOWN, 500, "73e-analyser-09-list-scrolled", nullptr},
+    {LV_KEY_ENTER, 500, "73e-analyser-10-details-hidden", nullptr},
+    {LV_KEY_DOWN, 200, nullptr, nullptr},
+    {LV_KEY_DOWN, 200, nullptr, nullptr},
+    {LV_KEY_DOWN, 500, "73e-analyser-11-details-wep", nullptr},
+    {LV_KEY_NEXT, 500, "73e-analyser-12-summary", nullptr},
+    {LV_KEY_NEXT, 500, "73e-analyser-13-warning-twin", nullptr},
+    {LV_KEY_DOWN, 500, "73e-analyser-14-warning-burst", nullptr},
+    {LV_KEY_DOWN, 500, "73e-analyser-15-warning-saved", nullptr},
+    {LV_KEY_ESC, 500, nullptr, nullptr},
+    {LV_KEY_ESC, 700, "73e-analyser-16-stopped", nullptr},
     {LV_KEY_ESC, 800, nullptr, nullptr},
     {kGoto | P(Page::Hdmi), 500, "74-hub-hdmi", nullptr},
     {LV_KEY_ENTER, 1500, "75-hdmi-off", nullptr},   // HDMI: a screen is plugged in, the desktop off
@@ -7242,6 +8522,34 @@ void VelvetUI::autoshot_cb(lv_timer_t* t) {
     auto* self = static_cast<VelvetUI*>(lv_timer_get_user_data(t));
     const size_t n = sizeof(kScript) / sizeof(kScript[0]);
     const ShotStep& cur = kScript[self->shot_step_];
+#if defined(USE_DESKTOP) && USE_DESKTOP && defined(__linux__)
+    // VELVET_IDLE_AT=<shot>,<shot>... VELVET_IDLE_MS=<ms>: before each of these shots the run sits
+    // still for that long and prints what the screen cost this thread meanwhile (for finding
+    // pages that work while nothing changes).
+    {
+        static int holding = -1;
+        static struct rusage before {};
+        static uint32_t began = 0;
+        const char* at = std::getenv("VELVET_IDLE_AT");
+        if (cur.shot && at && holding != static_cast<int>(self->shot_step_) && ("," + std::string(at) + ",").find("," + std::string(cur.shot) + ",") != std::string::npos) {
+            const char* ms = std::getenv("VELVET_IDLE_MS");
+            holding = static_cast<int>(self->shot_step_);
+            getrusage(RUSAGE_THREAD, &before);
+            began = lv_tick_get();
+            lv_timer_set_period(t, ms && std::atoi(ms) > 0 ? static_cast<uint32_t>(std::atoi(ms)) : 10000);
+            lv_timer_reset(t);
+            return;
+        }
+        if (holding == static_cast<int>(self->shot_step_)) {
+            struct rusage now {};
+            getrusage(RUSAGE_THREAD, &now);
+            const double cpu = static_cast<double>(now.ru_utime.tv_sec - before.ru_utime.tv_sec) * 1e3 + static_cast<double>(now.ru_utime.tv_usec - before.ru_utime.tv_usec) / 1e3 +
+                               static_cast<double>(now.ru_stime.tv_sec - before.ru_stime.tv_sec) * 1e3 + static_cast<double>(now.ru_stime.tv_usec - before.ru_stime.tv_usec) / 1e3;
+            const uint32_t wall = lv_tick_elaps(began);
+            std::printf("[optic] idle %-36s %7.1f ms of cpu in %u ms: %5.2f %%\n", cur.shot, cpu, wall, wall ? 100.0 * cpu / wall : 0.0);
+        }
+    }
+#endif
     if (cur.shot) {
         lv_draw_buf_t* snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_ARGB8888);
         // badges and popups live on the top layer: paint it over the screen shot
