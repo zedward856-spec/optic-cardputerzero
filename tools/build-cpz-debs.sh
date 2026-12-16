@@ -29,7 +29,7 @@ OPTIC_DE_SRC="${OPTIC_DE_SRC:-$HOME/build/opticsuite/runtime/src/main/assets/opt
 LVGL_SRC="${LVGL_SRC:-}"   # a local LVGL v9.5 checkout; empty = CMake fetches it
 JOBS="${JOBS:-$(nproc)}"
 VERSION=2.0.0
-MAINT="Zedward <273751795+zedward856-spec@users.noreply.github.com>"
+MAINT="Zedward <273751795+sl01220@users.noreply.github.com>"
 TARGET=aarch64-linux-gnu.2.38
 MA=aarch64-linux-gnu
 DEB_MIRROR=https://deb.debian.org/debian

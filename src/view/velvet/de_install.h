@@ -27,7 +27,7 @@ struct DeInstall {
 
 // Where the manifest lives. Kept in one place so a move is one edit.
 inline constexpr const char* kDeManifestUrl =
-    "https://github.com/zedward856-spec/optic-cardputerzero/releases/download/optic-de/optic-de.txt";
+    "https://github.com/sl01220/optic-cardputerzero/releases/download/optic-de/optic-de.txt";
 
 // Start the check (manifest + how much apt would add). Returns at once.
 void de_check();

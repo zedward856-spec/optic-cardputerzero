@@ -8,7 +8,7 @@ terminal, browser, music, camera, gallery, sensors, network, HDMI and system pag
 ## Install
 
 Download `optic-cardputerzero_<version>_arm64.deb` from the
-[OpticSuite releases](https://github.com/zedward856-spec/OpticSuite/releases), copy it to the device, then:
+[OpticSuite releases](https://github.com/sl01220/OpticSuite/releases), copy it to the device, then:
 
     sudo apt install ./optic-cardputerzero_<version>_arm64.deb
 

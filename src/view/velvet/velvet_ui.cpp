@@ -7107,7 +7107,7 @@ void VelvetUI::egg_draw_cb(lv_event_t* e) {
     } else {     // GitHub: the Optic eye
         draw_optic_eye(l, 0, 0, static_cast<float>(lc - 2), lx + 1, ly + (lc - (lc - 2) * 4 / 7) / 2, lv_color_hex(0x000000));
     }
-    const char* cap = btc ? "Bitcoin" : "zedward856-spec";
+    const char* cap = btc ? "Bitcoin" : "sl01220";
     nt_text(l, self->f_.mono10, kGrey, cap, ox + static_cast<int32_t>(qx) + (qs - static_cast<int32_t>(std::strlen(cap)) * 8) / 2, oy + qy + qs + 3);
     // the bio, coming in from the left as the QR leaves
     if (t > 0) {

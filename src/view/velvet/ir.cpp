@@ -3586,7 +3586,7 @@ constexpr long long kDbArchiveBytes = 17540631;
 // of extra remotes and the trimmed copy of Flipper-IRDB that "Download all remotes" takes first.
 // The one place this address is written. OPTIC_REMOTES_URL names another (a folder served by
 // `python3 -m http.server`, or file:///...), for trying things out before they are published.
-const char kPacksBase[] = "https://raw.githubusercontent.com/zedward856-spec/optic-remotes/main/";
+const char kPacksBase[] = "https://raw.githubusercontent.com/sl01220/optic-remotes/main/";
 constexpr long kPacksCacheSeconds = 600;
 
 std::string packs_base() {

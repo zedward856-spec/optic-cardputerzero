@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds the "extra remotes" packs for the Remote page and the manifest that lists them: the
-tree that is published as github.com/zedward856-spec/optic-remotes.
+tree that is published as github.com/sl01220/optic-remotes.
 
     python3 -I tools/make-ir-packs.py --out ~/optic-remotes \\
         --flipper ~/.cache/irdb/Flipper-IRDB --smartir ~/.cache/irdb/SmartIR
